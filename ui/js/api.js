@@ -1,0 +1,128 @@
+'use strict';
+/* openCatalog page: helpers and the openHop API. Vanilla JS, no build step, no CDN.
+ * Security (DESIGN.md U1-U3): every catalogue/runtime string goes in through
+ * textContent or setAttribute; there is no HTML parsing anywhere on this page. */
+
+const PLUGIN_ID = 'opencatalog';
+const API_SETTINGS = '/api/plugins/settings';
+const API_RUNTIME = '/api/plugins/runtime';
+const DEFAULT_CATALOGUE = 'https://raw.githubusercontent.com/zfouts/opencatalog/main/catalogue.json';
+const LOGO_HOSTS = ['raw.githubusercontent.com', 'github.com', 'avatars.githubusercontent.com', 'user-images.githubusercontent.com'];
+const ID_RE = /^[a-z0-9][a-z0-9._-]*$/;
+const REPO_RE = /^[A-Za-z0-9._-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
+
+const $ = (s, r = document) => r.querySelector(s);
+
+/* Element builder. Text only (textContent); event handlers via on:{click:fn}.
+ * Attribute names that could carry script or styles are refused outright. */
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (/^on/i.test(k) && k !== 'on') throw new Error('inline handlers are not allowed');
+    if (k === 'style' || k === 'srcdoc') throw new Error('attribute not allowed: ' + k);
+    if (k === 'text') e.textContent = String(v);
+    else if (k === 'class') e.className = String(v);
+    else if (k === 'on') for (const [ev, fn] of Object.entries(v)) e.addEventListener(ev, fn);
+    else e.setAttribute(k, v === true ? '' : String(v));
+  }
+  for (const c of kids.flat(2)) {
+    if (c == null || c === false) continue;
+    e.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return e;
+}
+
+/* Coerce anything from runtime/catalogue to a bounded string. */
+function str(v, max = 500) {
+  if (typeof v === 'string') return v.length > max ? v.slice(0, max) : v;
+  if (typeof v === 'number' && isFinite(v)) return String(v);
+  return '';
+}
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/* U2: https only, no credentials, optional host allowlist. Returns href or ''. */
+function safeUrl(s, hosts) {
+  if (typeof s !== 'string' || s.length > 500) return '';
+  let u;
+  try { u = new URL(s); } catch (_) { return ''; }
+  if (u.protocol !== 'https:' || u.username || u.password) return '';
+  if (hosts && !hosts.includes(u.hostname)) return '';
+  return u.href;
+}
+function repoUrl(repo) {
+  return typeof repo === 'string' && REPO_RE.test(repo) ? 'https://github.com/' + repo : '';
+}
+function extLink(href, text, cls) {
+  return h('a', { href, target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer', class: cls || '', text });
+}
+
+// ---------------------------------------------------------------- API (same handling as the OpenBot page)
+const TOKEN_KEYS = ['pymc_jwt_token', 'openhop_token', 'auth_token', 'access_token', 'jwt', 'token'];
+function getToken() {
+  const stores = [];
+  for (const get of [() => localStorage, () => sessionStorage, () => parent.localStorage, () => parent.sessionStorage]) {
+    try { stores.push(get()); } catch (_) { /* cross-origin or blocked */ }
+  }
+  for (const s of stores) for (const k of TOKEN_KEYS) {
+    try { const v = s.getItem(k); if (v && v.trim()) return v.trim().replace(/^["']|["']$/g, ''); } catch (_) { /* ignore */ }
+  }
+  return '';
+}
+function headers() {
+  const hd = { Accept: 'application/json', 'Content-Type': 'application/json' };
+  const t = getToken();
+  if (t) hd.Authorization = 'Bearer ' + t;
+  return hd;
+}
+async function api(method, url, body) {
+  let res;
+  try {
+    res = await fetch(url, { method, headers: headers(), credentials: 'same-origin', cache: 'no-store',
+      body: body === undefined ? undefined : JSON.stringify(body) });
+  } catch (e) {
+    const err = new Error('Cannot reach the repeater (' + e.message + ')');
+    err.network = true;
+    throw err;
+  }
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) { const e = new Error('Sign-in required. Sign in to openHop, then reload this page.'); e.auth = true; throw e; }
+  if (!res.ok || data.success === false) {
+    const err = new Error(data.error || data.message || 'HTTP ' + res.status);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+async function fetchConfig() {
+  const r = await api('GET', API_SETTINGS + '?id=' + encodeURIComponent(PLUGIN_ID));
+  const c = r.config || r.saved || r.defaults || {};
+  const out = JSON.parse(JSON.stringify(isObj(c) ? c : {}));
+  delete out._cmd; delete out._runtime;
+  return out;
+}
+async function postConfig(config) {
+  const body = JSON.parse(JSON.stringify(config)); delete body._runtime;
+  return api('POST', API_SETTINGS, { id: PLUGIN_ID, config: body, restart: false });
+}
+async function fetchRuntime() {
+  const r = await api('GET', API_RUNTIME + '?id=' + encodeURIComponent(PLUGIN_ID));
+  return isObj(r.runtime) ? r.runtime : {};
+}
+
+/* Command id: c-<ms>-<1-16 of [a-z0-9]>. */
+function cmdId() {
+  const a = new Uint8Array(8);
+  crypto.getRandomValues(a);
+  let s = '';
+  for (const b of a) s += '0123456789abcdefghijklmnopqrstuvwxyz'[b % 36];
+  return 'c-' + Date.now() + '-' + s;
+}
+/* Re-read the saved config, add _cmd, save the lot, so other keys are never clobbered. */
+async function sendCmd(action, args) {
+  const id = cmdId();
+  const payload = await fetchConfig();
+  payload._cmd = { id, action, args: args || {} };
+  await postConfig(payload);
+  return id;
+}

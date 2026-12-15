@@ -29,6 +29,10 @@ MAX_TAGS = 16
 MAX_TAG = 32
 MAX_REPOSITORY = 100
 MAX_URL = 500
+# Not in C2; added by the catalogue parser for fields C2 leaves unbounded.
+MAX_VERSION = 64
+MAX_DISTRIBUTION = 100
+MAX_CATALOGUE_WARNINGS = 50  # warnings kept per parse; the rest are counted
 
 # Wheel (W1-W2)
 MAX_ZIP_MEMBERS = 10_000
@@ -46,5 +50,17 @@ RUNTIME_HEARTBEAT_S = 5.0
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
-CMD_ID_RE = re.compile(r"^c-(\d{13})-[a-z0-9]{1,16}$")
+CMD_ID_RE = re.compile(r"^c-([0-9]{13})-[a-z0-9]{1,16}$")  # [0-9]: \d is Unicode
 WHEEL_NAME_RE = re.compile(r"^[A-Za-z0-9_.+-]+\.whl$")
+RELEASE_TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")  # wheel_url's tag segment
+SOURCE_REVISION_RE = re.compile(r"^[a-f0-9]{40}$")
+DISTRIBUTION_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$")  # PEP 508 name
+
+# Catalogue source (DESIGN.md § Resolving the catalogue source)
+DEFAULT_CATALOGUE_REPO = "zfouts/opencatalog"
+DEFAULT_CATALOGUE_REF = "main"
+CATALOGUE_RAW_TEMPLATE = "https://raw.githubusercontent.com/{repo}/{ref}/catalogue.json"
+REF_RE = re.compile(r"^[A-Za-z0-9._/-]{1,100}$")
+# Refs that can name content outside the repo's own branches and tags: GitHub serves pull
+# request refs and commit SHAs from forks through the parent repo.
+COMMIT_LIKE_REF_RE = re.compile(r"^[0-9A-Fa-f]{7,40}$")

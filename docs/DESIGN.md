@@ -13,7 +13,12 @@ install, update, enable, disable or remove plugins.
 | `zfouts/opencatalog` | `~/Development/opencatalog` | The catalogue: `catalogue.json`, its JSON schema, a validator, and CI that validates every PR |
 
 The plugin reads `https://raw.githubusercontent.com/zfouts/opencatalog/main/catalogue.json`
-by default. The `catalogue_url` config key can change it (HTTPS only). A
+by default. **Anyone can run their own catalogue:** fork `zfouts/opencatalog`
+(or start one with the same layout), then set openCatalog's `catalogue_repo`
+to `owner/repo` (and `catalogue_ref` to a branch or tag, default `main`).
+openCatalog reads `https://raw.githubusercontent.com/<owner>/<repo>/<ref>/catalogue.json`.
+`catalogue_url` is an advanced override (any HTTPS URL to a schema-2 file). When
+it is non-empty it wins over the repo. A
 plugin is listed by a PR to `catalogue.json`. Merging the PR to `main` is
 the approval step; there is no build or publish step.
 
@@ -104,10 +109,23 @@ openHop's Plugins page does that.
 ```json
 {
   "schema_version": 1,
-  "catalogue_url": "https://raw.githubusercontent.com/zfouts/opencatalog/main/catalogue.json",
+  "catalogue_repo": "zfouts/opencatalog",
+  "catalogue_ref": "main",
+  "catalogue_url": "",
   "refresh_hours": 6
 }
 ```
+
+Resolving the catalogue source (service, `resolve_catalogue_source` in
+`opencatalog/catalogue.py`):
+
+- `catalogue_url` non-empty (stripped) → used as-is; it must be `https://` with a host,
+  else the source is invalid (`catalogue.error`, no fetch). It is never rewritten.
+- else `catalogue_repo` must match `REPO_RE` (≤ 100 chars) and `catalogue_ref` must match
+  `^[A-Za-z0-9._/-]{1,100}$` with no `..` segment, no leading or trailing `/`, and no `//`;
+  URL = `https://raw.githubusercontent.com/{repo}/{ref}/catalogue.json`.
+- An empty/missing `catalogue_repo` → default `zfouts/opencatalog`; an empty ref → `main`.
+- The **default source** is repo `zfouts/opencatalog`, ref `main`, with no URL override.
 
 ### `_cmd` mailbox (in config.json)
 
@@ -137,7 +155,9 @@ error.
   "version": "1.0.0",
   "updated_at": 1797030900.1,
   "catalogue": {
-    "url": "…", "default_url": true, "fetched_at": 1797030000.0, "error": null,
+    "url": "…", "source": "zfouts/opencatalog@main" | "<the override URL>",
+    "kind": "default" | "repo" | "url",
+    "default_url": true, "fetched_at": 1797030000.0, "error": null,
     "warnings": ["plugins[3] dropped: …"],
     "plugins": [ /* validated schema-2 entries, as dicts */ ]
   },
@@ -155,8 +175,11 @@ error.
 ```
 
 `managed` is true when openCatalog installed the plugin (it appears in
-`installed.json`). `catalogue.default_url` is a bool: false makes the UI
-show a warning banner.
+`installed.json`). `catalogue.kind` is `default` (the default source),
+`repo` (a custom GitHub repo) or `url` (a custom URL override). For both, the UI
+shows a warning banner naming the source (security review #2: a custom ref can
+serve attacker content from the default repo's name, so a neutral notice understates it).
+`default_url` stays true exactly when `kind == "default"`.
 
 ### installed.json (provenance, `<data>/installed.json`)
 
@@ -235,7 +258,9 @@ honor them.
   style-src 'self'; object-src 'none'; base-uri 'none'; img-src 'self'
   https://raw.githubusercontent.com https://github.com
   https://avatars.githubusercontent.com https://user-images.githubusercontent.com`.
-- U4: a warning banner while the catalogue URL is not the default; a typed
+- U4: a warning banner naming the source while `catalogue.kind != "default"`. Refs
+  starting with `refs/` and bare 7–40-hex commit SHAs are rejected (fork commits are
+  served under the parent repo's name); a typed
   confirmation (the plugin id) for `uninstall` with `delete_data` and for
   `install` with `replace`.
 

@@ -15,7 +15,9 @@
   "config": {
     "defaults": {
       "schema_version": 1,
-      "catalogue_url": "https://raw.githubusercontent.com/zfouts/opencatalog/main/catalogue.json",
+      "catalogue_repo": "zfouts/opencatalog",
+      "catalogue_ref": "main",
+      "catalogue_url": "",
       "refresh_hours": 6
     }
   },

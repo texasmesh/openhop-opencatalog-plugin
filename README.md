@@ -1,0 +1,81 @@
+# openhop-opencatalog-plugin
+
+**openCatalog** is a plugin for the [openHop](https://openhop.dev) Repeater
+that installs and updates other plugins from a GitHub-hosted catalogue. You
+install it once by uploading its wheel. After that, its page lists the
+plugins in the catalogue and installs, updates, enables, disables or removes
+them, and updates openCatalog itself.
+
+It needs openHop Repeater 1.1.4 or newer.
+
+## Features
+
+- **Browse:** search the catalogue by text or category, and install a plugin with one click
+- **Installed:** every plugin on the repeater, with its version, whether it is enabled, and an **Update** button when the catalogue has a newer version. You can also enable, disable or remove a plugin there.
+- **Settings:** the catalogue to read, and how often to refresh it. Point it at your own catalogue, or leave the default.
+- **Pinned installs only:** a catalogue entry carries an exact version, wheel URL and SHA-256. openCatalog installs that file and nothing else, and refuses the install if the checksum or the wheel's own manifest doesn't match.
+- **Updates when you click:** nothing updates by itself in 1.0. It never downgrades.
+- **Careful with existing plugins:** it won't install over a plugin that came from somewhere else unless you type the plugin's id to confirm **Replace**.
+
+The default catalogue is [zfouts/opencatalog](https://github.com/zfouts/opencatalog).
+
+## Install
+
+1. Download `openhop_opencatalog_plugin-<version>-py3-none-any.whl` from the [Releases page](https://github.com/zfouts/openhop-opencatalog-plugin/releases).
+2. On the repeater's **Plugins** page, choose **Install** and upload the wheel.
+3. Enable **openCatalog** and open its page.
+
+From then on, update openCatalog the same way as any other plugin: **Installed**, then **Update**. Step-by-step instructions are in [docs/SETUP.md](docs/SETUP.md).
+
+openCatalog can't disable or remove itself. Use openHop's **Plugins** page for that.
+
+## Settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| Catalogue repository | `zfouts/opencatalog` | A GitHub `owner/repo` that holds a `catalogue.json` |
+| Branch or tag | `main` | The ref to read |
+| Catalogue URL | empty | Advanced: any HTTPS URL to a schema-2 catalogue file. When set, it overrides the repository and branch. |
+| Refresh every (hours) | `6` | How often to re-read the catalogue, from 1 to 168 |
+
+openCatalog reads `https://raw.githubusercontent.com/<repository>/<branch>/catalogue.json`.
+**Refresh catalogue now** re-reads it at once, at most once a minute.
+
+### Use your own catalogue
+
+Fork [zfouts/opencatalog](https://github.com/zfouts/opencatalog), then set
+**Catalogue repository** to `your-name/your-fork` and **Branch or tag** to the
+branch you list plugins on. Save, and press **Refresh catalogue now**. While a
+custom repository is in use, the page shows a warning naming it. Use a branch
+or tag name: pull-request refs and bare commit SHAs are refused. See
+[docs/SETUP.md](docs/SETUP.md#run-your-own-catalogue) for the full steps.
+
+## Listing a plugin
+
+A plugin is listed by a pull request to the catalogue's `catalogue.json`.
+Merging to `main` is the approval. The entry format, the wheel rules and the
+update steps are in the [catalogue README](https://github.com/zfouts/opencatalog#listing-a-plugin).
+
+## Security
+
+openHop plugins aren't sandboxed. A plugin runs with the repeater's
+privileges, and so does openCatalog. Keep this in mind:
+
+- Whoever controls the catalogue repository's `main` branch decides what you can install. Only use catalogues you trust.
+- A custom **Catalogue URL** shows a warning banner on every view, because it can point anywhere on the web.
+- The SHA-256 pins the top-level wheel. It doesn't pin the Python packages that wheel depends on, which pip resolves when openHop installs it.
+- The page never sends a URL, version or checksum. It asks the service to install a plugin id, and the service uses the entry in the catalogue it fetched itself.
+
+The design and the full list of checks are in [docs/DESIGN.md](docs/DESIGN.md).
+
+## Development
+
+```
+python -m venv .venv && .venv/bin/pip install -e '.[dev]'
+.venv/bin/pytest
+.venv/bin/ruff check .
+```
+
+## License
+
+MIT, see `LICENSE`.
