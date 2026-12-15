@@ -29,8 +29,14 @@ pinned wheel, checks its SHA-256 and manifest, installs it through openHop
 and enables it. Progress shows on the page.
 
 If a plugin with that id is already installed from somewhere else (for
-example you uploaded it yourself), **Install** is replaced by **Replace...**.
-Type the plugin's id to confirm.
+example you uploaded it yourself), its row says it isn't managed by openCatalog
+and offers **Manage with openCatalog**:
+
+- If the installed copy is byte-for-byte the release the catalogue lists (the
+  checksums match), openCatalog just takes it over. Nothing is reinstalled and
+  the plugin keeps running.
+- Otherwise it offers to reinstall it from the catalogue. The plugin's settings
+  and data are kept, it is offline briefly, and you type its id to confirm.
 
 ## Step 4. Update plugins, and openCatalog
 
