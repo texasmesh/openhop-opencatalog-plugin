@@ -808,7 +808,12 @@ function poll() {
     await refreshRuntime();
     observeJob();
     pumpQueue();
-    const sig = JSON.stringify([rt, serviceStatus().level, rtState, rtError, pending.size, [...outcomes], queue && [queue.ids, queue.cur, queue.done, !!queue.failed], dismissedJob, !!saveWatch && Date.now()]);
+    // Redraw only when something visible changed. The service rewrites runtime.json every
+    // 5 s with a new updated_at (its heartbeat); that alone must not rebuild the page, or
+    // lists, logos, open menus and focus reset every few seconds. Liveness still counts:
+    // it reaches the signature through serviceStatus().level.
+    const { updated_at: _beat, ...rtShown } = rt || {};
+    const sig = JSON.stringify([rtShown, serviceStatus().level, rtState, rtError, pending.size, [...outcomes], queue && [queue.ids, queue.cur, queue.done, !!queue.failed], dismissedJob, !!saveWatch && Date.now()]);
     if (sig !== lastSig) { lastSig = sig; render(); }
     schedule(pending.size || jobRunning() || queue || saveWatch ? FAST_MS : document.hidden ? 8000 : POLL_MS);
   })().finally(() => { polling = null; });
