@@ -407,3 +407,16 @@ input[aria-invalid="true"] { border-color: var(--fault); box-shadow: inset 3px 0
   .about-table td::before { content: attr(data-label); color: var(--muted); font-weight: 600; }
 }
 .about-root { display: grid; gap: var(--s4); min-width: 0; }
+
+/* Sortable tables (js/sortable.js). Headers are buttons; .sort-bar is the phone menu. */
+th .sort-btn { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: var(--s1); max-width: 100%; }
+th .sort-btn:hover { text-decoration: underline; }
+th .sort-btn:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; border-radius: 3px; }
+th .sort-arrow { font-size: 0.7em; min-width: 1em; }
+th.num .sort-btn { flex-direction: row-reverse; }
+.sort-bar { display: none; align-items: center; gap: var(--s2); margin: 0 0 var(--s2); }
+.sort-bar label { font-size: 13px; color: var(--muted); }
+.sort-bar select { min-height: 36px; padding: 0 var(--s3); font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-sm); }
+.sort-bar select:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
+@media (pointer: coarse) { .sort-bar select { min-height: 44px; } }
+@media (max-width: 600px) { .sort-bar { display: flex; } }

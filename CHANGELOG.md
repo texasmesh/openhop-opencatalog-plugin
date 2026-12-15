@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0
+
+- **About tab:** version, licence, what leaves the repeater, attribution and the software bill of materials (SBOM).
+- **Fresh list when you open the page:** if the catalogue openCatalog has is more than 10 minutes old, opening the page re-reads it, so new plugins and versions show up without waiting for the next scheduled refresh.
+- **Sortable tables.** Click a column heading to sort by it, and again to reverse; on a phone, use the **Sort by** menu above the table. The order stays while the page refreshes.
+
 Each release's section here is copied into its GitHub release notes, which
 openHop's update card shows before you update.
 

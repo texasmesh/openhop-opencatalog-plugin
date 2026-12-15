@@ -820,11 +820,27 @@ async function refreshRuntime() {
     if (!rt) rt = {};
   }
 }
+// Opening the page asks for a fresh catalogue once, when the cached one is more than
+// AUTO_REFRESH_S old by the service's own clock (so a wrong browser clock doesn't matter).
+// The service still answers at most once a minute and returns its cached list sooner.
+const AUTO_REFRESH_S = 600;
+let autoRefreshTried = false;
+function maybeAutoRefresh() {
+  // Wait for the service to report in (actions are locked until then), and for any
+  // action already running; then decide once.
+  if (autoRefreshTried || locked()) return;
+  autoRefreshTried = true;
+  const c = rt && isObj(rt.catalogue) ? rt.catalogue : {};
+  const at = Number(c.fetched_at), now = Number(rt.updated_at);
+  if (c.fetched_at != null && Number.isFinite(at) && Number.isFinite(now) && now - at < AUTO_REFRESH_S) return;
+  run('refresh', {}, '*');
+}
 function poll() {
   if (polling) return polling;
   clearTimeout(timer);
   polling = (async () => {
     await refreshRuntime();
+    maybeAutoRefresh();
     observeJob();
     pumpQueue();
     // Redraw only when something visible changed. The service rewrites runtime.json every
