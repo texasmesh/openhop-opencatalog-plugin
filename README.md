@@ -17,7 +17,8 @@ It needs openHop Repeater 1.1.4 or newer.
 - **Settings:** the catalogue to read, and how often to refresh it. Point it at your own catalogue, or leave the default.
 - **Pinned installs only:** a catalogue entry carries an exact version, wheel URL and SHA-256. openCatalog installs that file and nothing else, and refuses the install if the checksum or the wheel's own manifest doesn't match.
 - **Updates when you click:** nothing updates by itself in 1.0. It never downgrades.
-- **Careful with existing plugins:** it won't install over a plugin that came from somewhere else unless you type the plugin's id to confirm **Replace**.
+- **Takes over plugins you installed by hand:** **Manage with openCatalog** adopts a plugin in place when it is byte-for-byte the catalogue's release, with no reinstall and no restart. Otherwise it reinstalls it from the catalogue, keeping its settings and data, after you type its id to confirm.
+- **Looks like openHop:** follows the theme you picked in openHop (all ten), with openHop's fonts, panels and controls.
 
 The default catalogue is [zfouts/opencatalog](https://github.com/zfouts/opencatalog).
 
