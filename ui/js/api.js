@@ -3,6 +3,30 @@
  * Security (DESIGN.md U1-U3): every catalogue/runtime string goes in through
  * textContent or setAttribute; there is no HTML parsing anywhere on this page. */
 
+/* Theme first, before anything paints: openHop keeps the user's theme id in the openhop_theme
+ * cookie (same origin as this page). Mirror what openHop does with it: data-theme on <html>, and
+ * the "dark" class for every theme but light. Unknown or missing means openHop's default, dark.
+ * Re-read when the tab comes back, so a theme change made in openHop follows us here. */
+const THEMES = ['light', 'dark', 'midnight', 'cyberpunk', 'dracula', 'nord', 'forest', 'synthwave', 'hacker', 'amoled'];
+function themeFromCookie() {
+  for (const part of document.cookie.split(';')) {
+    const at = part.indexOf('=');
+    if (at < 0 || part.slice(0, at).trim() !== 'openhop_theme') continue;
+    let v = part.slice(at + 1).trim();
+    try { v = decodeURIComponent(v); } catch (_) { /* keep raw */ }
+    return THEMES.includes(v) ? v : 'dark';
+  }
+  return 'dark';
+}
+function applyTheme() {
+  const id = themeFromCookie(), root = document.documentElement;
+  if (root.dataset.theme !== id) root.dataset.theme = id;
+  root.classList.toggle('dark', id !== 'light');
+}
+applyTheme();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) applyTheme(); });
+window.addEventListener('focus', applyTheme);
+
 const PLUGIN_ID = 'opencatalog';
 const API_SETTINGS = '/api/plugins/settings';
 const API_RUNTIME = '/api/plugins/runtime';

@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.png" alt="openCatalog" width="360"></p>
+
 # openhop-opencatalog-plugin
 
 **openCatalog** is a plugin for the [openHop](https://openhop.dev) Repeater

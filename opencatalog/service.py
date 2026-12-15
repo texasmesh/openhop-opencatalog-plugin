@@ -742,7 +742,11 @@ class Service:
             self._record_installed(entry, catalogue_url, digest)
             if entry.id == PLUGIN_ID:
                 await self._hand_off(cid, job, entry, result)
-            elif then == "restart":
+                # Past the hand-off this process is being replaced: write nothing more.
+                # (openHop may drop the IPC connection before our SIGTERM lands; marking
+                # the job "done" here would make the final state depend on that race.)
+                return
+            if then == "restart":
                 self._stage(job, "restarting")
                 await asyncio.to_thread(self._manager.restart, entry.id)
             elif then == "enable":

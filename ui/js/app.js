@@ -243,6 +243,15 @@ function logoNode(entry) {
   img.addEventListener('error', () => img.replaceWith(ph));
   return img;
 }
+/* The drawer's large logo, on the panel surface like openHop's catalogue cards. Same host allowlist (U2). */
+function logoBig(entry) {
+  const src = entry ? safeUrl(entry.logo, LOGO_HOSTS) : '';
+  if (!src) return null;
+  const img = h('img', { src, alt: '', referrerpolicy: 'no-referrer', loading: 'lazy', decoding: 'async' });
+  const box = h('div', { class: 'logo-big' }, img);
+  img.addEventListener('error', () => box.remove());
+  return box;
+}
 function outcomeNode(key) {
   const o = outcomes.get(key);
   if (!o) return null;
@@ -267,17 +276,22 @@ function busyText(id) {
   return p && ['enable', 'disable', 'uninstall'].includes(p.action) ? 'Working…' : 'Starting…';
 }
 function emptyBox(title, body, ...extra) {
-  return h('div', { class: 'empty' }, h('h2', { text: title }), h('p', { class: 'muted', text: body }), extra);
+  return h('div', { class: 'empty' }, h('h3', { text: title }), h('p', { class: 'muted', text: body }), extra);
 }
 /* LED colour and the words for it. */
 function statusOf(p) {
-  if (!p) return { led: 'none', text: 'Not installed' };
+  if (!p) return { led: 'none', text: 'Not installed', word: '' };
   const st = str(p.state, 40).toLowerCase();
-  if (p.enabled !== true) return { led: 'off', text: 'Disabled' };
-  if (/^(error|failed|crashed)$/.test(st)) return { led: 'fault', text: cap(st) };
-  const word = st === 'running' ? 'Running' : st ? cap(st) : 'Unknown';
-  if (isUpdatable(p)) return { led: 'upd', text: word + ', update available' };
-  return { led: st === 'running' ? 'ok' : 'off', text: word };
+  if (p.enabled !== true) return { led: 'off', text: 'Disabled', word: 'Disabled', pill: 'off' };
+  if (/^(error|failed|crashed)$/.test(st)) return { led: 'fault', text: cap(st), word: cap(st), pill: 'fault' };
+  const word = st === 'running' ? 'Running' : st ? cap(st) : 'Unknown', pill = st === 'running' ? 'ok' : 'off';
+  if (isUpdatable(p)) return { led: 'upd', text: word + ', update available', word, pill, upd: true };
+  return { led: st === 'running' ? 'ok' : 'off', text: word, word, pill };
+}
+/* Status pills, uppercase in CSS as openHop shows them ("RUNNING", "UPDATE"). The text stays in sentence case for screen readers. */
+const spill = (cls, text) => h('span', { class: 'spill ' + cls, text });
+function statusPills(s) {
+  return [s.word ? spill(s.pill, s.word) : null, s.upd ? h('span', { class: 'spill upd' }, 'Update', h('span', { class: 'vh', text: ' available' })) : null];
 }
 const targetOf = (p, e) => str(p.catalogue_version, 40) || (e ? str(e.version, 40) : '');
 function versionNode(p, e) {
@@ -287,13 +301,13 @@ function versionNode(p, e) {
 /* The one action at the right end of a row. */
 function primaryAction(vk, id, name, p, e) {
   if (busyFor(id)) return h('span', { class: 'busy-text', text: busyText(id) });
-  if (queue && queue.ids.includes(id)) return h('span', { class: 'quiet-text', text: 'Queued' });
+  if (queue && queue.ids.includes(id)) return spill('off', 'Queued');
   const k = vk + '-act-' + id;
   if (!p) return e ? btn('Install', 'accent', () => run('install', { plugin_id: id }, id), k, 'Install ' + name) : null;
   if (isUpdatable(p)) return btn('Update', 'primary', () => run('update', { plugin_id: id }, id), k, 'Update ' + name + (targetOf(p, e) ? ' to ' + targetOf(p, e) : ''));
   if (p.managed !== true) return e ? btn('Manage', 'accent', () => askManage(e, p.adoptable === true), k, 'Manage ' + name + ' with openCatalog') : null;
   if (p.enabled !== true) return btn('Enable', 'accent', () => run('enable', { plugin_id: id }, id), k, 'Enable ' + name);
-  return vk === 'browse' ? h('span', { class: 'quiet-text', text: 'Installed' }) : null;
+  return vk === 'browse' ? spill('ok', 'Installed') : null;
 }
 const enableIsAction = (p) => p.managed === true && p.enabled !== true && !isUpdatable(p);
 /* ⋯ menu: Enable/Disable (unless that is the row's action) and Remove. Arrows move, Escape closes. */
@@ -336,6 +350,8 @@ function takeoverText(p, e) {
 function drawer(id, e, p) {
   return () => {
     const out = [];
+    const big = logoBig(e || p);
+    if (big) out.push(big);
     const desc = e ? str(e.description, 2000) : '';
     if (desc) out.push(h('p', { class: 'full', text: desc }));
     if (p && p.managed !== true) out.push(h('p', { class: 'takeover', text: takeoverText(p, e) }));
@@ -357,17 +373,17 @@ function drawer(id, e, p) {
 function item(vk, id, name, o) {
   const key = vk + ':' + id, open = !!o.drawer && expanded.has(key), did = 'd-' + vk + '-' + id;
   const nameNode = o.drawer
-    ? h('h3', { class: 'item-name' },
+    ? h('h4', { class: 'item-name' },
       h('button', { type: 'button', class: 'item-toggle', 'aria-expanded': String(open), 'aria-controls': did, 'data-key': vk + '-tg-' + id,
         on: { click: () => { if (expanded.has(key)) expanded.delete(key); else expanded.add(key); render(); } } },
       h('span', { text: name }), h('span', { class: 'chev', 'aria-hidden': 'true' })),
       o.ledText ? h('span', { class: 'vh', text: ' (' + o.ledText + ')' }) : null)
-    : h('h3', { class: 'item-name', text: name });
+    : h('h4', { class: 'item-name', text: name });
   return h('li', { class: 'item' + (open ? ' open' : '') },
     h('div', { class: 'item-row' },
       h('span', { class: 'tile' }, o.tile, h('span', { class: 'led ' + o.led, title: o.ledText || null })),
       nameNode, o.version,
-      h('p', { class: 'item-sub' + (o.subTitle != null ? ' desc' : ''), title: o.subTitle || null }, o.sub),
+      h('p', { class: 'item-sub' + (o.subTitle != null ? ' desc' : '') + (o.subClass ? ' ' + o.subClass : ''), title: o.subTitle || null }, o.sub),
       h('div', { class: 'act' }, o.action),
       o.menu || h('span', { class: 'more' })),
     o.drawer ? h('div', { class: 'drawer', id: did, hidden: !open }, open ? o.drawer() : null) : null,
@@ -388,13 +404,14 @@ function buildBrowse() {
   const q = h('input', { type: 'search', id: 'q', placeholder: 'Search by name, description or tag', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', on: { input: (e) => { filter.q = e.target.value; viewApi.browse.update(); } } });
   const search = h('div', { class: 'search' }, h('label', { for: 'q', class: 'vh', text: 'Search plugins' }), q);
   const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Category' });
-  const heading = h('h2');
+  const heading = h('h3');
   const count = h('p', { role: 'status', 'aria-live': 'polite' });
   const head = h('div', { class: 'list-head' }, heading, count);
   const intro = h('p', { class: 'intro' });
+  const top = h('div', { class: 'panel-head' }, h('h2', { class: 'panel-title display', id: 'pt-browse', text: 'Plugin catalogue' }), intro);
   const note = h('div');
   const body = h('div');
-  const root = h('section', { 'aria-labelledby': 'tab-browse' }, intro, note, search, chips, head, body);
+  const root = h('section', { class: 'panel', 'aria-labelledby': 'pt-browse' }, top, note, search, chips, head, body);
   const update = () => {
     const all = entries();
     const c = cat();
@@ -426,7 +443,7 @@ function buildBrowse() {
     heading.textContent = filter.cat ? cap(filter.cat) : 'All plugins';
     count.textContent = all.length ? 'Showing ' + shown.length + ' of ' + all.length + ' plugins' : '';
     if (!all.length) {
-      rebuild(body, [h('div', { class: 'empty' }, h('h2', { text: c.error ? 'No catalogue loaded' : 'The catalogue is empty' }),
+      rebuild(body, [h('div', { class: 'empty' }, h('h3', { text: c.error ? 'No catalogue loaded' : 'The catalogue is empty' }),
         h('p', { class: 'muted', text: c.error ? 'Nothing could be fetched from ' + (sourceOf() || 'its source') + ' and nothing is cached.' : 'The catalogue at ' + (sourceOf() || 'its source') + ' was fetched but lists no plugins.' }),
         c.error ? h('details', { class: 'tech left' }, h('summary', { text: 'Technical detail' }), h('pre', { class: 'mono', text: str(c.error, 500) })) : null,
         h('div', { class: 'inline center' }, btn('Retry', 'primary', () => run('refresh', {}, '*'), 'refresh-empty'),
@@ -439,7 +456,7 @@ function buildBrowse() {
         h('button', { type: 'button', class: 'btn', 'data-key': 'clear', text: 'Clear filters', on: { click: () => { filter = { q: '', cat: '' }; q.value = ''; update(); q.focus(); } } }))]);
       return;
     }
-    rebuild(body, [h('ul', { class: 'list', 'aria-labelledby': 'tab-browse' }, shown.map(browseItem))]);
+    rebuild(body, [h('ul', { class: 'list', 'aria-labelledby': 'pt-browse' }, shown.map(browseItem))]);
   };
   return { root, update };
 }
@@ -456,7 +473,8 @@ function browseItem(e) {
 // ---------------------------------------------------------------- Installed
 function buildInstalled() {
   const list = h('div');
-  const root = h('section', { 'aria-labelledby': 'tab-installed' }, list);
+  const root = h('section', { class: 'panel', 'aria-labelledby': 'pt-installed' },
+    h('div', { class: 'panel-head' }, h('h2', { class: 'panel-title display', id: 'pt-installed', text: 'Installed plugins' })), list);
   const update = () => {
     if (rtState === 'loading') { list.replaceChildren(emptyBox('Loading…', 'One moment.')); return; }
     const sId = selfId();
@@ -468,11 +486,15 @@ function buildInstalled() {
     if (queue) nodes.push(queueNode());
     else { const o = outcomeNode('update-all'); if (o) { o.classList.add('view-msg'); nodes.push(o); } }
     const group = (gid, title, n, extra, rows) => h('section', { class: 'group', 'aria-labelledby': gid },
-      h('div', { class: 'list-head' }, h('h2', { id: gid }, title + ' ', h('span', { class: 'num muted', text: '(' + n + ')' })), extra),
+      h('div', { class: 'list-head' }, h('h3', { id: gid }, title + ' ', h('span', { class: 'num muted', text: '(' + n + ')' })), extra),
       h('ul', { class: 'list' }, rows));
     if (upd.length) nodes.push(group('g-upd', 'Updates', upd.length, upd.length > 1 ? btn('Update all', 'primary sm', startQueue, 'upd-all') : null, upd.map(installedItem)));
     if (rest.length) nodes.push(group('g-rest', 'Installed', rest.length, null, rest.map(installedItem)));
-    if (!items.length) nodes.push(emptyBox(rtState === 'ok' ? 'No plugins installed' : 'Installed plugins are not available', rtState === 'ok' ? 'Plugins you install from the Browse tab appear here.' : 'The page cannot read the openCatalog service yet. See the status at the top.',
+    if (!items.length && rtState === 'ok') nodes.push(h('div', { class: 'empty' },
+      h('img', { class: 'brand-tile', src: 'logo.png', alt: '', width: 200, height: 200 }),
+      h('h3', { text: 'No plugins installed' }), h('p', { class: 'muted', text: 'Plugins you install from the Browse tab appear here.' }),
+      h('button', { type: 'button', class: 'btn primary', text: 'Browse the catalogue', on: { click: () => go('browse') } })));
+    else if (!items.length) nodes.push(emptyBox(rtState === 'ok' ? 'No plugins installed' : 'Installed plugins are not available', rtState === 'ok' ? 'Plugins you install from the Browse tab appear here.' : 'The page cannot read the openCatalog service yet. See the status at the top.',
       rtState === 'ok' ? h('button', { type: 'button', class: 'btn primary', text: 'Browse the catalogue', on: { click: () => go('browse') } }) : null));
     if (mine) nodes.push(h('section', { class: 'quiet-group', 'aria-label': 'openCatalog itself' }, h('ul', { class: 'list quiet' }, selfItem(mine))));
     rebuild(list, nodes);
@@ -489,10 +511,10 @@ function queueNode() {
 }
 function installedItem(p) {
   const id = str(p.id, 100), name = str(p.name, 64) || id, e = entryOf(id), s = statusOf(p);
-  const sub = [h('span', { class: 'st', text: s.text })];
+  const sub = statusPills(s);
   if (p.managed !== true) sub.push(h('span', { class: 'note', text: e ? 'Not managed by openCatalog' : 'Not managed by openCatalog, not in this catalogue' }));
   return item('installed', id, name, {
-    tile: logoNode(e || p), led: s.led, sub, version: versionNode(p, e), action: primaryAction('installed', id, name, p, e),
+    tile: logoNode(e || p), led: s.led, sub, subClass: 'pills', version: versionNode(p, e), action: primaryAction('installed', id, name, p, e),
     menu: idle(id) ? moreMenu('installed', p) : null, drawer: drawer(id, e, p) });
 }
 function selfItem(p) {
@@ -550,7 +572,7 @@ function buildSettings() {
   for (const i of [repo, ref, url, hours]) i.addEventListener('input', check);
   const reset = h('button', { type: 'button', class: 'link', text: 'Use the default', on: { click: () => { repo.value = DEFAULT_REPO; ref.value = DEFAULT_REF; url.value = ''; check(); } } });
 
-  const form = h('form', { class: 'panel stack', novalidate: true, on: { submit: async (ev) => {
+  const form = h('form', { class: 'sub stack', novalidate: true, 'aria-labelledby': 'st-source', on: { submit: async (ev) => {
     ev.preventDefault();
     if (!check() || saving) return;
     saving = true; save.classList.add('busy'); save.disabled = true; saveMsg.hidden = true; saveWatch = null;
@@ -569,7 +591,7 @@ function buildSettings() {
     saving = false; save.classList.remove('busy'); saveMsg.hidden = false; check();
     if (saveWatch) schedule(FAST_MS);
   } } },
-    h('h2', { text: 'Catalogue source' }),
+    h('h3', { id: 'st-source', text: 'Catalogue source' }),
     h('div', { class: 'field' }, h('label', { for: 's-repo', text: 'Catalogue repository' }), repo,
       h('p', { class: 'hint', id: 's-repo-hint' }, 'GitHub owner/repo. ', extLink('https://github.com/zfouts/opencatalog', 'Fork zfouts/opencatalog'), ' to run your own catalogue. Only use catalogues you trust: whatever they list can be installed on this repeater.'), errs.repo),
     h('div', { class: 'field narrow' }, h('label', { for: 's-ref', text: 'Branch or tag' }), ref,
@@ -597,8 +619,9 @@ function buildSettings() {
   }
 
   const refreshBtnHost = h('div');
-  const root = h('section', { 'aria-labelledby': 'tab-settings', class: 'settings' }, form,
-    h('div', { class: 'panel stack' }, h('h2', { text: 'Catalogue status' }), info, refreshBtnHost));
+  const root = h('section', { 'aria-labelledby': 'pt-settings', class: 'panel' },
+    h('div', { class: 'panel-head' }, h('h2', { class: 'panel-title display', id: 'pt-settings', text: 'Settings' })), form,
+    h('section', { class: 'sub stack', 'aria-labelledby': 'st-status' }, h('h3', { id: 'st-status', text: 'Catalogue status' }), info, refreshBtnHost));
 
   fetchConfig().then((c) => {
     repo.value = str(c.catalogue_repo, 100) || DEFAULT_REPO;
