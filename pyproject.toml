@@ -38,9 +38,10 @@ include = ["opencatalog*"]
 # Every new ui/ subdirectory needs its own line here or it is left out of the wheel.
 [tool.setuptools.data-files]
 "share/openhop/plugins/opencatalog" = ["openhop-plugin.json"]
-"share/openhop/plugins/opencatalog/ui" = ["ui/index.html", "ui/icon.png"]
+"share/openhop/plugins/opencatalog/ui" = ["ui/index.html", "ui/icon.png", "ui/logo.png"]
 "share/openhop/plugins/opencatalog/ui/css" = ["ui/css/*.css"]
 "share/openhop/plugins/opencatalog/ui/js" = ["ui/js/*.js"]
+"share/openhop/plugins/opencatalog/ui/fonts" = ["ui/fonts/*.ttf", "ui/fonts/OFL.txt"]
 
 [tool.pytest.ini_options]
 minversion = "8.0"
