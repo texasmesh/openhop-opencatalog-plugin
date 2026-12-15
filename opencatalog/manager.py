@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import socket
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any
@@ -13,18 +15,43 @@ from .errors import ManagerError
 
 IPC_TIMEOUT_S = 30.0
 IPC_INSTALL_TIMEOUT_S = 900.0
+# openHop may rebuild a plugin's venv before starting it (pip, up to 300 s).
+IPC_LIFECYCLE_TIMEOUT_S = 450.0  # openHop venv rebuild: venv 120 s + pip 300 s (runtime.py:26-27)
+_LIFECYCLE_OPS = frozenset({"enable", "restart", "uninstall"})
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 _LONG_OPS = frozenset({"install", "update", "catalogue_install"})
 _MAX_ERROR_CHARS = 300
 
 
+_MAX_SOCKET_PATH_CHARS = 92
+
+
 def manager_socket(data_dir: Path) -> Path:
-    """$OPENHOP_PLUGIN_SOCKET if set, else <data_dir resolved>.parents[2]/plugin-manager.sock
-    (a plugin's data dir is <state>/plugins/<id>/data)."""
+    """Where openHop's plugin manager listens.
+
+    - $OPENHOP_PLUGIN_SOCKET, when set, wins (used as given).
+    - Else <state>/plugin-manager.sock, where <state> is <data_dir resolved>.parents[2]
+      (a plugin's data dir is <state>/plugins/<id>/data).
+    - When that path is longer than 92 characters, openHop binds
+      <tempfile.gettempdir()>/openhop-plugin-<sha256(path)[:16]>.sock instead
+      (openHop 1.1.5 storage.py resolve_plugin_socket_path). Plugins inherit openHop's
+      environment, so gettempdir() (TMPDIR, normally /tmp) matches the manager's.
+    """
     env = os.environ.get("OPENHOP_PLUGIN_SOCKET")
     if env:
         return Path(env)
-    return Path(data_dir).resolve().parents[2] / "plugin-manager.sock"
+    candidate = Path(data_dir).resolve().parents[2] / "plugin-manager.sock"
+    if len(str(candidate)) <= _MAX_SOCKET_PATH_CHARS:
+        return candidate
+    digest = hashlib.sha256(candidate.as_posix().encode("utf-8")).hexdigest()[:16]
+    return Path(tempfile.gettempdir()) / f"openhop-plugin-{digest}.sock"
+
+
+def op_timeout(op: str) -> float:
+    """Seconds to wait for an answer: enable/restart/uninstall IPC_LIFECYCLE_TIMEOUT_S,
+    everything else IPC_TIMEOUT_S (install switches to IPC_INSTALL_TIMEOUT_S once
+    openHop says it is processing)."""
+    return IPC_LIFECYCLE_TIMEOUT_S if op in _LIFECYCLE_OPS else IPC_TIMEOUT_S
 
 
 class PluginManager:
@@ -49,7 +76,8 @@ class PluginManager:
 
         For op in {"install", "update", "catalogue_install"} add "completion_protocol": 1;
         while a response line has "processing": true, keep reading with the
-        IPC_INSTALL_TIMEOUT_S timeout. resp["ok"] false → ManagerError(resp["error"]).
+        IPC_INSTALL_TIMEOUT_S timeout. Before that, each read waits op_timeout(op).
+        resp["ok"] false → ManagerError(resp["error"]).
         Lines may arrive split across recv() calls; responses are capped at 8 MiB.
         """
         req = {"id": self._new_id(), "op": op, **params}
@@ -57,7 +85,7 @@ class PluginManager:
             req["completion_protocol"] = 1
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            sock.settimeout(IPC_TIMEOUT_S)
+            sock.settimeout(op_timeout(op))
             try:
                 sock.connect(str(self.socket_path))
             except OSError as exc:
@@ -141,6 +169,9 @@ def _reason(exc: OSError) -> str:
 
 
 _PIP_PREFIXES = ("install failed", "pip install failed")
+# openHop's fixed 503 texts (ipc.py); passed through although one has a "/".
+_BUSY_ERRORS = frozenset({"plugin download/install busy; retry later",
+                          "plugin IPC busy; retry later"})
 
 
 def _server_error(error: Any, op: str) -> str:
@@ -151,6 +182,8 @@ def _server_error(error: Any, op: str) -> str:
     line break, or a pip failure, is replaced; the detail stays in openHop's own logs.
     """
     msg = str(error or "plugin manager error").strip()
+    if msg in _BUSY_ERRORS:
+        return msg
     if (not msg or "/" in msg or "\\" in msg or "\n" in msg or "\r" in msg
             or msg.lower().startswith(_PIP_PREFIXES)):
         return "plugin manager: %s failed (see openHop's plugin logs)" % op

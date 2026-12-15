@@ -270,9 +270,9 @@ honor them.
 
 **Inherent to openHop, accepted:** no socket auth and no sandbox (any plugin
 can do what openCatalog does); pip resolves a plugin's dependencies
-unpinned; a TOCTOU window remains between our re-hash and the manager opening
-the wheel until openHop's IPC `install` accepts an `expected_sha256`
-(upstream ask). Deferred: an ed25519-signed catalogue.
+unpinned; a TOCTOU window remains between our re-hash and the manager's
+`stage_upload` copy of the wheel (openHop 1.1.5 copies it before acknowledging the
+install), until openHop's IPC `install` accepts an `expected_sha256` (upstream ask). Deferred: an ed25519-signed catalogue.
 
 ## Revision 2 (second review: code review against openHop 1.1.5 + UX review)
 
@@ -316,7 +316,7 @@ They also gain `name` from the catalogue when openHop's is missing.
 
 ### Jobs
 
-- `job` gains `failed_stage` (the stage that was running when the job failed; null otherwise)
+- `job` gains `stages` (the ordered list of stages this job will run, ending in `done`), `failed_stage` (the stage that was running when the job failed; null otherwise)
   and `plugin_name`.
 - Stages are only those that apply: install = downloading → verifying → installing →
   enabling (only when enabling) → done; update = … → installing → restarting (only if
@@ -337,7 +337,7 @@ They also gain `name` from the catalogue when openHop's is missing.
   60 s forced-refresh limit.
 - installed.json records whose id is no longer in the manager's list are dropped (after a
   successful list only).
-- IPC timeouts: `enable`/`restart`/`uninstall` 330 s (openHop may rebuild a venv); `install`
+- IPC timeouts: `enable`/`restart`/`uninstall` 450 s (openHop may rebuild a venv: up to 420 s); `install`
   as before.
 
 ### Command ids (UI)

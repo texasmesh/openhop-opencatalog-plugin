@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import os
 import shutil
 import tempfile
 import threading
@@ -79,9 +81,12 @@ class FakeClient:
         self.fetched_at: Optional[float] = None
         self.fail: Optional[Exception] = None
         self.calls: list[bool] = []
+        self.gate: Optional[threading.Event] = None
 
     def fetch(self, *, force: bool = False):
         self.calls.append(force)
+        if self.gate is not None:
+            assert self.gate.wait(10)
         if self.fail is not None:
             raise self.fail
         self.cached = self.next
@@ -209,7 +214,10 @@ def wheels(tmp_path, monkeypatch):
 
 class Env:
     def __init__(self, tmp_path: Path, wheels: Wheels):
-        self.dir = tmp_path
+        # openHop's layout: <plugins_root>/<id>/data, so plugins_root = dir.parents[1]
+        self.plugins_root = tmp_path / "plugins"
+        self.dir = self.plugins_root / PLUGIN_ID / "data"
+        self.dir.mkdir(parents=True)
         self.wheels = wheels
         self.clock = Clock()
         self.manager = FakeManager()
@@ -261,6 +269,20 @@ def err(res):
 def ok(res):
     assert res is not None and res["ok"] is True, res
     return res["result"]
+
+
+def spy_stages(svc: Service) -> list[str]:
+    """The distinct job stages, in the order runtime.json was written with them."""
+    stages: list[str] = []
+    orig = svc._write_runtime
+
+    def spy():
+        if svc._job and (not stages or stages[-1] != svc._job["stage"]):
+            stages.append(svc._job["stage"])
+        orig()
+
+    svc._write_runtime = spy
+    return stages
 
 
 # ---------------------------------------------------------------- M1 args ----
@@ -632,14 +654,15 @@ async def test_install_happy_path(env):
     svc._write_runtime = spy
     res = await run(svc, env, "install", plugin_id="acme.thing")
     assert ok(res) == {"plugin_id": "acme.thing", "version": "1.0.0"}
-    assert env.manager.ops() == ["install", "enable", "status"]
+    assert env.manager.ops() == ["install", "status", "enable"]
     rec = env.read("installed.json")["plugins"]["acme.thing"]
     assert rec == {"repository": "acme/thing", "version": "1.0.0", "sha256": "a" * 64,
                    "catalogue_url": DEFAULT_CATALOGUE_URL, "installed_at": T0}
-    for s in ("downloading", "verifying", "installing", "enabling", "done"):
-        assert s in stages
+    assert list(dict.fromkeys(stages)) == ["downloading", "verifying", "installing",
+                                           "enabling", "done"]
     rt = env.read("runtime.json")
     assert rt["job"]["stage"] == "done" and rt["job"]["error"] is None
+    assert rt["job"]["failed_stage"] is None and rt["job"]["plugin_name"] == "acme.thing"
     assert rt["installed"][0]["managed"] is True
     assert all(not d.exists() for d in env.wheels.made)
 
@@ -656,17 +679,21 @@ async def test_install_unmanaged_refused_without_replace(env):
     assert "not managed" in err(await run(svc, env, "install", plugin_id="acme.thing"))
     assert env.manager.ops() == []
     res = await run(svc, env, "install", plugin_id="acme.thing", replace=True)
-    assert ok(res)["version"] == "1.0.0"
-    # it was running: restart instead of enable
-    assert env.manager.ops() == ["install", "restart", "status"]
+    assert ok(res) == {"plugin_id": "acme.thing", "version": "1.0.0", "adopted": False}
+    # reinstall: uninstall keeping data, install, then enable because it was enabled
+    assert env.manager.ops() == ["uninstall", "install", "status", "enable"]
+    assert ("uninstall", "acme.thing", False) in env.manager.calls
     assert "acme.thing" in env.read("installed.json")["plugins"]
 
 
-async def test_install_replace_disabled_plugin_enables(env):
+async def test_install_replace_disabled_plugin_stays_disabled(env):
     env.manager.rows["acme.thing"] = row("acme.thing", "0.9.0", enabled=False)
     svc = env.service()
+    stages = spy_stages(svc)
     ok(await run(svc, env, "install", plugin_id="acme.thing", replace=True))
-    assert env.manager.ops() == ["install", "enable", "status"]
+    assert env.manager.ops() == ["uninstall", "install", "status"]
+    assert env.manager.rows["acme.thing"]["enabled"] is False
+    assert stages == ["downloading", "verifying", "removing", "installing", "done"]
 
 
 async def test_install_managed_installed_refused(env):
@@ -713,9 +740,10 @@ async def test_w4_status_mismatch_fails_job(env):
     msg = err(await run(svc, env, "install", plugin_id="acme.thing"))
     assert "expected acme.thing 1.0.0" in msg and "0.0.1" in msg
     assert "acme.thing was disabled" in msg
-    assert env.manager.ops() == ["install", "enable", "status", "disable"]
+    assert env.manager.ops() == ["install", "status", "disable"]   # never enabled
     job = env.read("runtime.json")["job"]
     assert job["stage"] == "failed" and job["error"] == msg
+    assert job["failed_stage"] == "installing"
     assert not (env.dir / "installed.json").exists()
 
 
@@ -726,7 +754,7 @@ async def test_w4_mismatch_on_update_disables_and_keeps_old_record(env):
     env.manager.status_override = {"id": "acme.thing", "version": "1.0.0"}
     svc = env.service()
     assert "was disabled" in err(await run(svc, env, "update", plugin_id="acme.thing"))
-    assert env.manager.ops() == ["install", "restart", "status", "disable"]
+    assert env.manager.ops() == ["install", "status", "disable"]   # no restart
     assert env.read("installed.json")["plugins"]["acme.thing"]["version"] == "1.0.0"
 
 
@@ -806,7 +834,7 @@ async def test_update_happy_path_restarts_running_plugin(env):
     svc = env.service()
     res = await run(svc, env, "update", plugin_id="acme.thing")
     assert ok(res) == {"plugin_id": "acme.thing", "from": "1.0.0", "to": "1.2.0"}
-    assert env.manager.ops() == ["install", "restart", "status"]
+    assert env.manager.ops() == ["install", "status", "restart"]
     assert env.read("installed.json")["plugins"]["acme.thing"]["version"] == "1.2.0"
 
 
@@ -893,6 +921,99 @@ async def test_self_update_persists_result_before_restart(env):
     assert seen["installed"]["plugins"][PLUGIN_ID]["version"] == "1.1.0"
     # the restarted process reports the same result
     assert env.service().runtime_payload()["mailbox"]["results"][cmd["id"]] == want
+
+
+def self_update_env(env):
+    managed(env, PLUGIN_ID, "1.0.0", SELF_REPOSITORY)
+    env.manager.rows[PLUGIN_ID] = row(PLUGIN_ID, "1.0.0")
+    env.catalogue = Cat((entry(PLUGIN_ID, "1.1.0", SELF_REPOSITORY),))
+
+
+def assert_handed_off(env, cid):
+    want = {"ok": True, "result": {"plugin_id": PLUGIN_ID, "from": "1.0.0", "to": "1.1.0"}}
+    assert env.read("mailbox.json")["results"][cid] == want
+    rt = env.read("runtime.json")
+    assert rt["mailbox"]["results"][cid] == want
+    assert rt["job"]["stage"] in ("restarting", "done")
+    assert rt["job"]["error"] is None and rt["job"]["failed_stage"] is None
+    assert "interrupted" not in (env.dir / "mailbox.json").read_text()
+    assert env.service().runtime_payload()["mailbox"]["results"][cid] == want
+
+
+async def test_self_update_sigterm_during_restart_keeps_success(env):
+    """The reviewer's repro: openHop's restart of our id SIGTERMs us (stop()) before the
+    IPC call returns; run() then cancels the command task."""
+    self_update_env(env)
+    svc = env.service()
+    cmd = env.cmd("update", plugin_id=PLUGIN_ID)
+    env.write_config(_cmd=cmd)
+    loop = asyncio.get_running_loop()
+    release = threading.Event()
+
+    def at_restart(pid):
+        loop.call_soon_threadsafe(svc.stop)
+        release.wait(5)
+
+    env.manager.hooks["restart"] = at_restart
+    try:
+        await asyncio.wait_for(svc.run(), 10)
+    finally:
+        release.set()
+    assert_handed_off(env, cmd["id"])
+
+
+async def test_self_update_cancelled_during_restart_keeps_success(env):
+    self_update_env(env)
+    svc = env.service()
+    cmd = env.cmd("update", plugin_id=PLUGIN_ID)
+    called, release = threading.Event(), threading.Event()
+
+    def at_restart(pid):
+        called.set()
+        release.wait(5)
+
+    env.manager.hooks["restart"] = at_restart
+    task = asyncio.create_task(svc.handle_command(cmd))
+    try:
+        assert await asyncio.to_thread(called.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        release.set()
+    assert_handed_off(env, cmd["id"])
+
+
+async def test_self_update_cancelled_before_hand_off_is_interrupted(env):
+    self_update_env(env)
+    svc = env.service()
+    cmd = env.cmd("update", plugin_id=PLUGIN_ID)
+    env.wheels.gate = threading.Event()
+    task = asyncio.create_task(svc.handle_command(cmd))
+    try:
+        await asyncio.to_thread(env.wheels.started.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        env.wheels.gate.set()
+    assert env.read("mailbox.json")["results"][cmd["id"]] == {"ok": False,
+                                                             "error": "interrupted"}
+    job = env.read("runtime.json")["job"]
+    assert job["stage"] == "failed" and job["failed_stage"] == "downloading"
+    assert "restart" not in env.manager.ops()
+
+
+async def test_self_update_restart_error_is_reported(env):
+    """A real error answer (we were not stopped) replaces the recorded success."""
+    self_update_env(env)
+    svc = env.service()
+    env.manager.fail["restart"] = ManagerError("restart refused")
+    msg = err(await run(svc, env, "update", plugin_id=PLUGIN_ID))
+    assert "openCatalog 1.1.0 is installed but the restart failed (restart refused)" in msg
+    job = env.read("runtime.json")["job"]
+    assert job["stage"] == "failed" and job["failed_stage"] == "restarting"
+    assert env.read("installed.json")["plugins"][PLUGIN_ID]["version"] == "1.1.0"
 
 
 async def test_self_update_requires_self_repository(env):
@@ -1015,7 +1136,7 @@ async def test_installed_rows_merge(env):
     assert rows["acme.thing"] == {"id": "acme.thing", "name": "acme.thing", "version": "1.0.0",
                                   "enabled": True, "state": "running",
                                   "catalogue_version": "1.10.0", "update_available": True,
-                                  "managed": True}
+                                  "managed": True, "adoptable": False}
     assert rows["acme.two"]["update_available"] is False
     assert rows["acme.two"]["managed"] is False
     assert rows["local.only"]["catalogue_version"] is None
@@ -1094,7 +1215,300 @@ def test_main_wires_service(monkeypatch, tmp_path):
         async def run(self):
             seen["ran"] = True
 
+    def fake_exit(code):
+        raise SystemExit(code)
+
     monkeypatch.setattr(service_mod, "Service", Fake)
+    monkeypatch.setattr(main_mod.os, "_exit", fake_exit)
     monkeypatch.setenv("OPENHOP_PLUGIN_DATA", str(tmp_path))
-    main_mod.main()
+    with pytest.raises(SystemExit) as exc:
+        main_mod.main()
+    assert exc.value.code == 0
     assert seen == {"dir": tmp_path, "ran": True}
+
+
+# ---------------------------------------------------------------- take over ----
+
+
+def stored_wheel(env, pid="acme.thing", version="1.0.0", content=b"stored wheel",
+                 name=None) -> str:
+    """openHop's layout: <root>/<id>/releases/<version>/<wheel>, current -> releases/<v>."""
+    rel = env.plugins_root / pid / "releases" / version
+    rel.mkdir(parents=True)
+    (rel / (name or f"{pid.replace('.', '_')}-{version}-py3-none-any.whl")).write_bytes(content)
+    (env.plugins_root / pid / "current").symlink_to(Path("releases") / version)
+    return hashlib.sha256(content).hexdigest()
+
+
+async def test_take_over_adopts_identical_code(env):
+    sha = stored_wheel(env)
+    env.catalogue = Cat((entry(sha=sha),))
+    env.manager.rows["acme.thing"] = row("acme.thing", "1.0.0", enabled=True)
+    svc = env.service()
+    await svc._refresh_if_due()
+    await svc._refresh_list()
+    (r,) = env.read("runtime.json")["installed"]
+    assert r["adoptable"] is True and r["managed"] is False
+    res = await run(svc, env, "install", plugin_id="acme.thing", replace=True)
+    assert ok(res) == {"plugin_id": "acme.thing", "version": "1.0.0", "adopted": True}
+    assert env.manager.ops() == []            # nothing installed, enabled or restarted
+    assert not env.wheels.made                # nothing downloaded
+    rec = env.read("installed.json")["plugins"]["acme.thing"]
+    assert rec["sha256"] == sha and rec["repository"] == "acme/thing"
+    rt = env.read("runtime.json")
+    assert rt["job"]["stage"] == "done" and rt["job"]["action"] == "install"
+    (r,) = rt["installed"]
+    assert r["managed"] is True and r["adoptable"] is False
+
+
+@pytest.mark.parametrize("why", ["version", "sha"])
+async def test_take_over_reinstalls_when_not_identical(env, why):
+    sha = stored_wheel(env, version="0.9.0" if why == "version" else "1.0.0")
+    env.catalogue = Cat((entry(sha=sha if why == "version" else "b" * 64),))
+    env.manager.rows["acme.thing"] = row("acme.thing", "0.9.0" if why == "version" else "1.0.0")
+    svc = env.service()
+    await svc._refresh_if_due()
+    await svc._refresh_list()
+    assert env.read("runtime.json")["installed"][0]["adoptable"] is False
+    stages = spy_stages(svc)
+    res = await run(svc, env, "install", plugin_id="acme.thing", replace=True)
+    assert ok(res)["adopted"] is False
+    assert env.manager.ops() == ["uninstall", "install", "status", "enable"]
+    assert stages == ["downloading", "verifying", "removing", "installing", "enabling", "done"]
+
+
+async def test_take_over_install_failure_after_uninstall_says_data_kept(env):
+    env.manager.rows["acme.thing"] = row("acme.thing", "0.9.0")
+    env.manager.fail["install"] = ManagerError("pip exploded")
+    svc = env.service()
+    msg = err(await run(svc, env, "install", plugin_id="acme.thing", replace=True))
+    assert msg == ("acme.thing was removed but its data was kept; press Install again to "
+                   "restore it (pip exploded)")
+    job = env.read("runtime.json")["job"]
+    assert job["failed_stage"] == "installing" and job["error"] == msg
+    assert ("uninstall", "acme.thing", False) in env.manager.calls
+    # pressing Install again: it is no longer installed, so a plain install restores it
+    env.manager.fail.clear()
+    ok(await run(svc, env, "install", plugin_id="acme.thing"))
+
+
+async def test_take_over_download_failure_never_uninstalls(env):
+    env.manager.rows["acme.thing"] = row("acme.thing", "0.9.0")
+    env.wheels.download_error = DownloadError("download failed")
+    svc = env.service()
+    assert err(await run(svc, env, "install", plugin_id="acme.thing", replace=True)) == \
+        "download failed"
+    assert env.manager.ops() == []
+
+
+async def test_stored_wheel_hash_is_cached_by_path_size_mtime(env):
+    sha = stored_wheel(env, content=b"one")
+    svc = env.service()
+    assert svc._stored_wheel_sha("acme.thing") == sha
+    path = next((env.plugins_root / "acme.thing" / "current").iterdir())
+    st = path.stat()
+    path.write_bytes(b"two")                         # same size, same mtime: cached
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert svc._stored_wheel_sha("acme.thing") == sha
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+    assert svc._stored_wheel_sha("acme.thing") == hashlib.sha256(b"two").hexdigest()
+
+
+@pytest.mark.parametrize("odd", ["no_current", "current_is_dir", "escapes", "points_at_releases",
+                                 "two_wheels", "no_wheel", "symlinked_wheel", "wheel_is_dir",
+                                 "too_big", "bad_id"])
+def test_stored_wheel_oddities_are_not_adoptable(env, monkeypatch, odd):
+    pid = "acme.thing"
+    pdir = env.plugins_root / pid
+    if odd != "bad_id":
+        stored_wheel(env)
+    current = pdir / "current"
+    rel = pdir / "releases" / "1.0.0"
+    if odd == "no_current":
+        current.unlink()
+    elif odd == "current_is_dir":
+        current.unlink()
+        current.mkdir()
+        (current / "x-1.0.0-py3-none-any.whl").write_bytes(b"x")
+    elif odd == "escapes":
+        outside = env.plugins_root / "elsewhere"
+        outside.mkdir()
+        (outside / "x-1.0.0-py3-none-any.whl").write_bytes(b"x")
+        current.unlink()
+        current.symlink_to(outside)
+    elif odd == "points_at_releases":
+        current.unlink()
+        current.symlink_to("releases")
+    elif odd == "two_wheels":
+        (rel / "other-1.0.0-py3-none-any.whl").write_bytes(b"y")
+    elif odd == "no_wheel":
+        for p in rel.iterdir():
+            p.unlink()
+    elif odd == "symlinked_wheel":
+        (w,) = rel.iterdir()
+        target = env.plugins_root / "target.whl"
+        target.write_bytes(w.read_bytes())
+        w.unlink()
+        w.symlink_to(target)
+    elif odd == "wheel_is_dir":
+        (w,) = rel.iterdir()
+        w.unlink()
+        w.mkdir()
+    elif odd == "too_big":
+        monkeypatch.setattr(service_mod, "MAX_WHEEL_BYTES", 3)
+    svc = env.service()
+    assert svc._stored_wheel_sha("../etc" if odd == "bad_id" else pid) is None
+
+
+async def test_installed_row_name_from_catalogue_when_missing(env):
+    env.catalogue = Cat((Entry("acme.thing", "1.0.0", "acme/thing", name="Acme Thing"),))
+    env.manager.rows["acme.thing"] = row("acme.thing", "1.0.0")   # openHop's name == id
+    env.manager.rows["acme.thing"]["name"] = "acme.thing"
+    svc = env.service()
+    await svc._refresh_if_due()
+    await svc._refresh_list()
+    assert env.read("runtime.json")["installed"][0]["name"] == "Acme Thing"
+    env.manager.rows["acme.thing"]["name"] = "Own Name"
+    await svc._refresh_list()
+    assert env.read("runtime.json")["installed"][0]["name"] == "Own Name"
+
+
+# ------------------------------------------------------------------ jobs ----
+
+
+async def test_failed_enable_leaves_plugin_managed(env):
+    svc = env.service()
+    env.manager.fail["enable"] = ManagerError("enable failed")
+    assert err(await run(svc, env, "install", plugin_id="acme.thing")) == "enable failed"
+    assert env.manager.ops() == ["install", "status", "enable"]
+    assert "acme.thing" in env.read("installed.json")["plugins"]
+    rt = env.read("runtime.json")
+    assert rt["job"]["stage"] == "failed" and rt["job"]["failed_stage"] == "enabling"
+    assert rt["installed"][0]["managed"] is True
+
+
+async def test_job_plugin_name_from_catalogue(env):
+    env.catalogue = Cat((Entry("acme.thing", "1.0.0", "acme/thing", name="Acme Thing"),))
+    svc = env.service()
+    ok(await run(svc, env, "install", plugin_id="acme.thing"))
+    assert env.read("runtime.json")["job"]["plugin_name"] == "Acme Thing"
+
+
+@pytest.mark.parametrize("enabled,expected", [
+    (True, ["downloading", "verifying", "installing", "restarting", "done"]),
+    (False, ["downloading", "verifying", "installing", "done"]),
+])
+async def test_update_stages_only_those_that_apply(env, enabled, expected):
+    managed(env)
+    env.manager.rows["acme.thing"] = row("acme.thing", "1.0.0", enabled=enabled)
+    env.catalogue = Cat((entry(version="1.2.0"),))
+    svc = env.service()
+    stages = spy_stages(svc)
+    ok(await run(svc, env, "update", plugin_id="acme.thing"))
+    assert stages == expected
+
+
+# ---------------------------------------------------- service behaviour ----
+
+
+async def test_heartbeat_does_not_wait_for_list(env, monkeypatch):
+    monkeypatch.setattr(service_mod, "RUNTIME_HEARTBEAT_S", 0.02)
+    monkeypatch.setattr(service_mod, "CONFIG_POLL_S", 0.02)
+    block = threading.Event()
+    env.manager.hooks["list"] = lambda: block.wait(10)
+    svc = env.service()
+    writes = []
+    orig = svc._write_runtime
+
+    def spy():
+        writes.append(env.clock())
+        orig()
+
+    svc._write_runtime = spy
+    task = asyncio.create_task(svc.run())
+    try:
+        for _ in range(200):
+            await asyncio.sleep(0.01)
+            if len(writes) >= 5:
+                break
+        assert len(writes) >= 5                       # still beating while list hangs
+        assert env.manager.calls.count(("list",)) == 1   # one list at a time
+        assert (env.dir / "runtime.json").exists()
+    finally:
+        svc.stop()
+        block.set()
+        await asyncio.wait_for(task, 5)
+
+
+async def test_failed_list_keeps_last_known_rows(env):
+    env.manager.rows["acme.thing"] = row("acme.thing", "1.0.0")
+    svc = env.service()
+    await svc._refresh_list()
+    env.manager.fail["list"] = ManagerError("plugin manager timed out")
+    await svc._refresh_list()
+    rt = env.read("runtime.json")
+    assert [r["id"] for r in rt["installed"]] == ["acme.thing"]
+    assert rt["manager"] == {"reachable": False, "error": "plugin manager timed out"}
+
+
+async def test_source_change_fetches_at_once(env):
+    svc = env.service()
+    assert ok(await run(svc, env, "refresh")) == {"plugins": 1}   # forced: 60 s limit starts
+    old = env.client
+    old.gate = threading.Event()                    # a slow fetch of the old source
+    env.clock.advance(svc._interval())
+    svc._poll()
+    await asyncio.to_thread(lambda: None)
+    env.write_config(catalogue_url=OTHER_URL)
+    svc._poll()                                     # the new source is fetched right away
+    try:
+        for _ in range(100):
+            await asyncio.sleep(0.01)
+            if env.client is not old and env.client.calls:
+                break
+        assert env.client.url == OTHER_URL and env.client.calls == [False]
+        # and the 60 s forced-refresh limit doesn't carry over from the old source
+        assert ok(await run(svc, env, "refresh")) == {"plugins": 1}
+        assert env.client.calls == [False, True]
+    finally:
+        old.gate.set()
+        for t in list(svc._tasks):
+            await t
+
+
+async def test_records_of_uninstalled_plugins_are_dropped(env):
+    managed(env)
+    env.manager.rows["other.x"] = row("other.x", "1.0")
+    svc = env.service()
+    env.manager.fail["list"] = ManagerError("down")
+    await svc._refresh_list()
+    assert "acme.thing" in env.read("installed.json")["plugins"]   # only after a good list
+    env.manager.fail.clear()
+    await svc._refresh_list()
+    assert env.read("installed.json")["plugins"] == {}
+    assert svc.runtime_payload()["installed"][0]["managed"] is False
+
+
+async def test_record_made_during_a_list_survives_it(env):
+    """A list that started before an install finished must not drop the new record."""
+    svc = env.service()
+    lists = []
+
+    def during_list():
+        lists.append(1)
+        if len(lists) == 1:
+            svc._record_installed(entry(), DEFAULT_CATALOGUE_URL, "a" * 64)
+
+    env.manager.hooks["list"] = during_list
+    await svc._refresh_list()
+    assert "acme.thing" in env.read("installed.json")["plugins"]
+    await svc._refresh_list()                       # a later list does drop it
+    assert env.read("installed.json")["plugins"] == {}
+
+
+def test_own_record_never_dropped(env):
+    managed(env, PLUGIN_ID, "1.0.0", SELF_REPOSITORY)
+    svc = env.service()
+    asyncio.run(svc._refresh_list())
+    assert PLUGIN_ID in env.read("installed.json")["plugins"]
+

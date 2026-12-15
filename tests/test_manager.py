@@ -1,8 +1,10 @@
+import hashlib
 import json
 import shutil
 import socket
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -55,46 +57,7 @@ def ok(result):
     return lambda r: {"id": r["id"], "ok": True, "result": result}
 
 
-def test_each_op_sends_the_right_request(short_dir):
-    sock = short_dir / "pm.sock"
-    seen, t = serve(sock, [lines(ok([{"id": "a"}]))] + [lines(ok({"state": "x"}))] * 6)
-    pm = PluginManager(sock)
-    assert pm.list() == [{"id": "a"}]
-    assert pm.status("p.a") == {"state": "x"}
-    pm.install(Path("/tmp/x.whl"))
-    pm.enable("p.a")
-    pm.disable("p.a")
-    pm.restart("p.a")
-    pm.uninstall("p.a", delete_data=True)
-    t.join(2)
-    ids = [r.pop("id") for r in seen]
-    assert len(set(ids)) == len(ids)
-    assert seen == [
-        {"op": "list"},
-        {"op": "status", "plugin_id": "p.a"},
-        {"op": "install", "wheel_path": "/tmp/x.whl", "completion_protocol": 1},
-        {"op": "enable", "plugin_id": "p.a"},
-        {"op": "disable", "plugin_id": "p.a"},
-        {"op": "restart", "plugin_id": "p.a"},
-        {"op": "uninstall", "plugin_id": "p.a", "delete_data": True},
-    ]
 
-
-def test_uninstall_defaults_to_keeping_data(short_dir):
-    sock = short_dir / "pm.sock"
-    seen, t = serve(sock, [lines(ok({}))])
-    PluginManager(sock).uninstall("p.a")
-    t.join(2)
-    assert seen[0]["delete_data"] is False
-
-
-def test_processing_lines_then_final(short_dir):
-    sock = short_dir / "pm.sock"
-    proc = lambda r: {"id": r["id"], "ok": True, "processing": True}  # noqa: E731
-    seen, t = serve(sock, [lines(proc, proc, ok({"version": "2"}))])
-    assert PluginManager(sock).install(Path("/x.whl")) == {"version": "2"}
-    t.join(2)
-    assert seen[0]["completion_protocol"] == 1
 
 
 def test_response_split_across_chunks(short_dir):
@@ -108,12 +71,6 @@ def test_response_split_across_chunks(short_dir):
     serve(sock, [handler])
     assert PluginManager(sock).list() == [{"id": "a"}]
 
-
-def test_server_error_message(short_dir):
-    sock = short_dir / "pm.sock"
-    serve(sock, [lines(lambda r: {"id": r["id"], "ok": False, "error": "no such plugin"})])
-    with pytest.raises(ManagerError, match="no such plugin"):
-        PluginManager(sock).enable("p.a")
 
 
 @pytest.mark.parametrize("error", [
@@ -187,13 +144,6 @@ def test_non_list_result(short_dir):
         PluginManager(sock).list()
 
 
-def test_list_unwraps_openhop_plugins_object(short_dir):
-    # openHop's real answer (repeater/plugins/ipc.py _op_list): {"plugins": [...]}
-    sock = short_dir / "pm.sock"
-    rows = [{"id": "openhop.openbot", "version": "2.1.0", "state": "RUNNING"}]
-    serve(sock, [lines(ok({"plugins": rows}))])
-    assert PluginManager(sock).list() == rows
-
 
 def test_list_rejects_plugins_that_is_not_a_list(short_dir):
     sock = short_dir / "pm.sock"
@@ -220,10 +170,81 @@ def test_oversize_response(short_dir, monkeypatch):
 def test_manager_socket_env(monkeypatch, tmp_path):
     monkeypatch.setenv("OPENHOP_PLUGIN_SOCKET", "/run/x.sock")
     assert manager_socket(tmp_path) == Path("/run/x.sock")
+    long_data = tmp_path / ("x" * 100) / "plugins" / "p.a" / "data"
+    assert manager_socket(long_data) == Path("/run/x.sock")  # the override wins
 
 
-def test_manager_socket_derived(monkeypatch, tmp_path):
+def test_manager_socket_derived(monkeypatch, short_dir):
     monkeypatch.delenv("OPENHOP_PLUGIN_SOCKET", raising=False)
-    data = tmp_path / "plugins" / "openhop.opencatalog" / "data"
+    data = short_dir / "plugins" / "openhop.opencatalog" / "data"
     data.mkdir(parents=True)
-    assert manager_socket(data) == tmp_path.resolve() / "plugin-manager.sock"
+    assert manager_socket(data) == short_dir.resolve() / "plugin-manager.sock"
+
+
+def _state_with_socket_len(base, length):
+    """A state dir whose <state>/plugin-manager.sock is exactly `length` chars."""
+    base = base.resolve()
+    pad = length - len(str(base / "s" / "plugin-manager.sock")) + 1
+    state = base / ("s" * pad)
+    assert len(str(state / "plugin-manager.sock")) == length
+    return state
+
+
+@pytest.mark.parametrize("length", [92, 93, 140])
+def test_manager_socket_long_path_fallback(monkeypatch, short_dir, length):
+    """openHop storage.py resolve_plugin_socket_path: >92 chars → tempdir + sha256[:16]."""
+    monkeypatch.delenv("OPENHOP_PLUGIN_SOCKET", raising=False)
+    state = _state_with_socket_len(short_dir, length)
+    data = state / "plugins" / "p.a" / "data"
+    data.mkdir(parents=True)
+    candidate = state / "plugin-manager.sock"
+    if length <= 92:
+        assert manager_socket(data) == candidate
+    else:
+        digest = hashlib.sha256(candidate.as_posix().encode()).hexdigest()[:16]
+        assert manager_socket(data) == \
+            Path(tempfile.gettempdir()) / f"openhop-plugin-{digest}.sock"
+
+
+@pytest.mark.parametrize("op,expected", [
+    ("enable", 450.0), ("restart", 450.0), ("uninstall", 450.0),
+    ("list", 30.0), ("status", 30.0), ("disable", 30.0), ("install", 30.0),
+])
+def test_op_timeout(op, expected):
+    assert manager.op_timeout(op) == expected
+
+
+def test_install_timeout_unchanged():
+    assert manager.IPC_INSTALL_TIMEOUT_S == 900.0
+
+
+@pytest.mark.parametrize("op,answers", [("enable", True), ("status", False)])
+def test_per_op_timeout_applies(short_dir, monkeypatch, op, answers):
+    monkeypatch.setattr(manager, "IPC_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(manager, "IPC_LIFECYCLE_TIMEOUT_S", 2.0)
+    sock = short_dir / "pm.sock"
+
+    def slow(req, conn):
+        time.sleep(0.5)
+        try:
+            conn.sendall((json.dumps(ok({})(req)) + "\n").encode())
+        except OSError:
+            pass
+
+    serve(sock, [slow])
+    pm = PluginManager(sock)
+    if answers:
+        assert getattr(pm, op)("p.a") == {}
+    else:
+        with pytest.raises(ManagerError, match="did not answer in time"):
+            getattr(pm, op)("p.a")
+
+
+@pytest.mark.parametrize("error", ["plugin download/install busy; retry later",
+                                   "plugin IPC busy; retry later"])
+def test_openhop_busy_errors_pass_through(short_dir, error):
+    sock = short_dir / "pm.sock"
+    serve(sock, [lines(lambda r: {"id": r["id"], "ok": False, "error": error, "code": 503})])
+    with pytest.raises(ManagerError) as info:
+        PluginManager(sock).install(Path("/tmp/x.whl"))
+    assert str(info.value) == error

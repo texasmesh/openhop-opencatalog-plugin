@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import math
 import os
 import shutil
+import stat
 import tempfile
 import time
 from pathlib import Path
@@ -28,6 +30,7 @@ from .constants import (
     ID_RE,
     MAILBOX_PROCESSED_KEPT,
     MAILBOX_RESULTS_KEPT,
+    MAX_WHEEL_BYTES,
     MIN_FORCED_REFRESH_S,
     PLUGIN_ID,
     REFRESH_HOURS_MAX,
@@ -45,6 +48,7 @@ MAX_CMD_ID_LEN = 64       # longer ids are not recorded (they can't match CMD_ID
 MAX_PLUGIN_ID_LEN = 128
 MAX_ERROR_LEN = 300
 JOB_ACTIONS = ("install", "update")
+HASH_CHUNK = 1024 * 1024
 
 # M1: the args each action accepts, as key -> (type, required). Anything else is an error.
 _ARGS: dict[str, dict[str, tuple[type, bool]]] = {
@@ -84,6 +88,18 @@ def _clamp_hours(value: Any) -> float:
 def _newer(candidate: str, current: str) -> bool:
     """candidate > current under PEP 440; raises InvalidVersion."""
     return Version(candidate) > Version(current)
+
+
+def _version_of(row: dict[str, Any]) -> str:
+    return str(row.get("version") or "").strip()
+
+
+def _known_name(row: dict[str, Any]) -> str:
+    """openHop's name for a plugin, or "" when it has none (it falls back to the id)."""
+    name = row.get("name")
+    if not isinstance(name, str) or not name.strip() or name == row.get("id"):
+        return ""
+    return name
 
 
 def _validate_args(cmd: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -162,6 +178,7 @@ class Service:
         self._client: Optional[CatalogueClient] = None
         self._catalogue_error: Optional[str] = None
         self._refresh_hours: float = DEFAULT_REFRESH_HOURS
+        self._source_gen = 0              # bumped per new source: its fetch never waits
         self._next_refresh = 0.0          # clock() time of the next scheduled fetch
         self._backoff: Optional[float] = None
         self._last_ok: Optional[float] = None
@@ -171,14 +188,24 @@ class Service:
         self._rows: dict[str, dict[str, Any]] = {}
         self._manager_ok = True
         self._manager_error: Optional[str] = None
+        # openHop's stored wheel per unmanaged plugin: id -> sha256 (or None), for `adoptable`
+        self._wheel_sha: dict[str, Optional[str]] = {}
+        self._hash_cache: dict[str, tuple[str, int, int, str]] = {}  # id -> path,size,mtime,sha
 
         # jobs (M5)
         self._job: Optional[dict[str, Any]] = None
         self._job_busy = False
         self._job_plugin: Optional[str] = None
+        # The self-update command id once its success is recorded and restart is called:
+        # from then on, cancellation (openHop's SIGTERM) must not overwrite that result.
+        self._handoff: Optional[str] = None
 
         # durable state
         self._installed: dict[str, dict[str, Any]] = self._load_installed()
+        # Records made while a list call was in flight must survive that list (it predates
+        # them): each record gets a sequence number; records loaded from disk have 0.
+        self._record_seq = 0
+        self._record_seqs: dict[str, int] = {}
         self._processed: list[str] = []
         self._results: dict[str, dict[str, Any]] = {}
         self._load_mailbox()
@@ -192,7 +219,8 @@ class Service:
         """Run until stop(): clear downloads/, load state, then loop: poll config every
         CONFIG_POLL_S (handle catalogue_url/refresh_hours changes and _cmd), refresh the
         catalogue on schedule, refresh the installed list, write runtime.json at least every
-        RUNTIME_HEARTBEAT_S and on change. Writes runtime.json on exit."""
+        RUNTIME_HEARTBEAT_S and on change. The heartbeat never waits for the manager's list.
+        Writes runtime.json on exit."""
         try:
             await asyncio.to_thread(wheel.clear_downloads, self._downloads)
         except Exception as exc:
@@ -206,7 +234,10 @@ class Service:
                     self._poll()
                 if now >= next_beat:
                     next_beat = now + RUNTIME_HEARTBEAT_S
-                    self._spawn(self._heartbeat(), name="heartbeat")
+                    # The list task writes runtime.json when it ends; while a slow one is
+                    # still running, the heartbeat writes it from what is already known.
+                    if not self._spawn(self._refresh_list(), name="list"):
+                        self._write_runtime()
                 await self._sleep(min(next_poll, next_beat) - time.monotonic())
         finally:
             tasks = list(self._tasks)
@@ -222,18 +253,26 @@ class Service:
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(self._stopping.wait(), timeout=max(0.0, secs))
 
-    def _spawn(self, coro, *, name: Optional[str] = None) -> None:
-        """Run ``coro`` as a background task; a named one at most once at a time."""
+    def _spawn(self, coro, *, name: Optional[str] = None) -> bool:
+        """Run ``coro`` as a background task; a named one at most once at a time. Returns
+        False (and closes ``coro``) when that name is already running."""
         if name is not None:
             running = self._named.get(name)
             if running is not None and not running.done():
                 coro.close()
-                return
+                return False
         task = asyncio.create_task(self._guard(coro))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         if name is not None:
             self._named[name] = task
+
+            def forget(t: asyncio.Task, name: str = name) -> None:
+                if self._named.get(name) is t:
+                    del self._named[name]
+
+            task.add_done_callback(forget)
+        return True
 
     @staticmethod
     async def _guard(coro) -> None:
@@ -259,10 +298,18 @@ class Service:
                     self._bad_cmd_seen = sig
                     logger.warning("ignoring a _cmd without a usable id")
         if self._refresh_due():
-            self._spawn(self._refresh_if_due(), name="refresh")
+            # Per source: a fetch of a new source never waits behind one of the old source.
+            self._spawn(self._refresh_if_due(), name=f"refresh-{self._source_gen}")
 
-    async def _heartbeat(self) -> None:
-        await self._refresh_installed()
+    async def _refresh_list(self) -> None:
+        """The background list: rows, stale installed.json records, stored-wheel hashes
+        for `adoptable`; then runtime.json."""
+        try:
+            await self._list_installed()
+        except Exception:
+            pass  # recorded in manager.error; the last known list is kept
+        else:
+            await self._refresh_wheel_shas()
         self._write_runtime()
 
     # --------------------------------------------------------------- config ----
@@ -325,7 +372,9 @@ class Service:
         self._catalogue_error = problem
         self._backoff = None
         self._last_ok = None
-        self._next_refresh = 0.0
+        self._next_refresh = 0.0   # due now: _poll fetches it right away
+        self._last_forced = None   # the 60 s refresh limit applies per source
+        self._source_gen += 1
         if url is not None:
             try:
                 self._client = self._client_factory(url)
@@ -426,9 +475,8 @@ class Service:
     async def _list_installed(self) -> dict[str, dict[str, Any]]:
         """manager.list() by id; records manager.reachable/error either way."""
         try:
+            seq = self._record_seq
             rows = await asyncio.to_thread(self._manager.list)
-            if not isinstance(rows, list):
-                raise ManagerError("plugin manager sent an unexpected list reply")
         except Exception as exc:
             if isinstance(exc, OpenCatalogError):
                 text = _short(exc, MAX_ERROR_LEN)
@@ -441,7 +489,23 @@ class Service:
         clean = {r["id"]: r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)}
         self._rows = clean
         self._manager_ok, self._manager_error = True, None
+        self._drop_stale_records(clean, seq)
         return clean
+
+    def _drop_stale_records(self, rows: dict[str, dict[str, Any]], seq: int) -> None:
+        """Forget installed.json records whose plugin is gone from a successful list, except
+        ones recorded after that list call started, and openCatalog's own."""
+        stale = [pid for pid in self._installed
+                 if pid not in rows and pid != PLUGIN_ID
+                 and self._record_seqs.get(pid, 0) <= seq]
+        if not stale:
+            return
+        for pid in stale:
+            del self._installed[pid]
+            self._record_seqs.pop(pid, None)
+        logger.info("no longer installed, forgetting: %s", ", ".join(_short(p) for p in stale))
+        with contextlib.suppress(OpenCatalogError):
+            self._save_installed()   # logged there; retried with the next change
 
     async def _refresh_installed(self) -> None:
         with contextlib.suppress(Exception):
@@ -484,7 +548,8 @@ class Service:
             result = await self._execute(cid, action, args)
             out: dict[str, Any] = {"ok": True, "result": result}
         except asyncio.CancelledError:
-            self._finish(cid, {"ok": False, "error": "interrupted"})
+            if self._handoff != cid:   # after the self-update hand-off its success stands
+                self._finish(cid, {"ok": False, "error": "interrupted"})
             raise
         except Exception as exc:
             out = {"ok": False, "error": self._error_text(exc)}
@@ -538,17 +603,37 @@ class Service:
         client, entry = await self._lookup(plugin_id)
         rows = await self._list_installed()
         row = rows.get(plugin_id)
-        if row is not None:
-            if plugin_id in self._installed:
-                raise OpenCatalogError(
-                    f"{plugin_id} is already installed by openCatalog; use update")
-            if not replace:
-                raise OpenCatalogError(
-                    f"{plugin_id} is already installed and not managed by openCatalog")
-        then = "restart" if row is not None and row.get("enabled") else "enable"
-        result = {"plugin_id": plugin_id, "version": entry.version}
-        await self._pipeline(cid, "install", entry, client.url, then, result)
+        if row is None:
+            result = {"plugin_id": plugin_id, "version": entry.version}
+            await self._pipeline(cid, "install", entry, client.url, result, then="enable")
+            return result
+        if plugin_id in self._installed:
+            raise OpenCatalogError(f"{plugin_id} is already installed by openCatalog; use update")
+        if not replace:
+            raise OpenCatalogError(
+                f"{plugin_id} is already installed and not managed by openCatalog")
+        # Take over (DESIGN rev 2): adopt identical code, else uninstall (data kept) and
+        # reinstall from the catalogue, enabling it only if it was enabled.
+        if _version_of(row) == entry.version:
+            sha = await asyncio.to_thread(self._stored_wheel_sha, plugin_id)
+            if sha == entry.sha256:
+                return self._adopt(cid, entry, client.url, row)
+        result = {"plugin_id": plugin_id, "version": entry.version, "adopted": False}
+        await self._pipeline(cid, "install", entry, client.url, result, remove_first=True,
+                             then="enable" if row.get("enabled") else None, row=row)
         return result
+
+    def _adopt(self, cid: str, entry, catalogue_url: str, row: dict[str, Any]
+               ) -> dict[str, Any]:
+        """The installed code is byte-identical to the entry's wheel: only record provenance."""
+        self._job = self._new_job(cid, "install", entry, row, "done")
+        try:
+            self._record_installed(entry, catalogue_url, entry.sha256)
+        except OpenCatalogError as exc:
+            self._fail(self._job, exc)
+            raise
+        self._write_runtime()
+        return {"plugin_id": entry.id, "version": entry.version, "adopted": True}
 
     async def _cmd_update(self, cid: str, plugin_id: str) -> dict[str, Any]:
         record = self._installed.get(plugin_id)
@@ -568,7 +653,7 @@ class Service:
         row = rows.get(plugin_id)
         if row is None:
             raise OpenCatalogError(f"{plugin_id} is not installed")
-        current = str(row.get("version") or "").strip()
+        current = _version_of(row)
         try:
             newer = _newer(entry.version, current)
         except InvalidVersion:
@@ -579,67 +664,118 @@ class Service:
             raise OpenCatalogError(
                 f"{plugin_id}: catalogue version {_short(entry.version)} is not newer than "
                 f"installed {_short(current)}")
-        then = "restart" if row.get("enabled") else None
+        if plugin_id == PLUGIN_ID:
+            then = "restart"   # we are running, so enabled; the restart is the hand-off
+        else:
+            then = "restart" if row.get("enabled") else None
         result = {"plugin_id": plugin_id, "from": current, "to": entry.version}
-        await self._pipeline(cid, "update", entry, client.url, then, result)
+        await self._pipeline(cid, "update", entry, client.url, result, then=then, row=row)
         return result
 
+    def _new_job(self, cid: str, action: str, entry, row: Optional[dict[str, Any]],
+                 stage: str, stages: Optional[list[str]] = None) -> dict[str, Any]:
+        """``stages``: the stages this job will go through, in order, so the page shows
+        only the ones that apply (DESIGN.md rev 2 "Jobs")."""
+        name = getattr(entry, "name", "") or (_known_name(row) if row else "") or entry.id
+        return {"id": cid, "action": action, "plugin_id": entry.id, "plugin_name": name,
+                "stage": stage, "stages": list(stages or [stage]), "failed_stage": None,
+                "started_at": self._clock(), "error": None}
+
+    def _fail(self, job: dict[str, Any], exc: BaseException) -> str:
+        text = "interrupted" if isinstance(exc, asyncio.CancelledError) else self._error_text(exc)
+        if job["stage"] != "failed":
+            job["failed_stage"] = job["stage"]
+        job.update(stage="failed", error=text)
+        self._write_runtime()
+        return text
+
     async def _pipeline(self, cid: str, action: str, entry, catalogue_url: str,
-                        then: Optional[str], result: dict[str, Any]) -> None:
-        """Download → verify → re-hash (W3) → install → enable/restart → status (W4) →
-        record. For openCatalog's own id: status, record, persist the result, restart last."""
-        job: dict[str, Any] = {"id": cid, "action": action, "plugin_id": entry.id,
-                               "stage": "downloading", "started_at": self._clock(),
-                               "error": None}
+                        result: dict[str, Any], *, then: Optional[str],
+                        remove_first: bool = False,
+                        row: Optional[dict[str, Any]] = None) -> None:
+        """Download → verify → [remove] → re-hash (W3) + install → status (W4) → record →
+        [enable|restart] → done. Provenance is recorded before enable/restart, so a failed
+        enable leaves the plugin managed. For openCatalog's own id the restart is the
+        hand-off: the success is persisted first, and nothing after it may overwrite it."""
+        stages = ["downloading", "verifying"] + (["removing"] if remove_first else [])
+        stages.append("installing")
+        if entry.id == PLUGIN_ID or then == "restart":
+            stages.append("restarting")
+        elif then == "enable":
+            stages.append("enabling")
+        job = self._new_job(cid, action, entry, row, "downloading", stages + ["done"])
         self._job = job
         self._write_runtime()
         private: Optional[Path] = None
+        removed = False
         try:
             private = await asyncio.to_thread(wheel.make_private_dir, self._downloads)
             path = await asyncio.to_thread(wheel.download_wheel, entry, private)
             self._stage(job, "verifying")
             manifest = await asyncio.to_thread(wheel.read_manifest, path, entry.id)
             wheel.verify_manifest(manifest, entry)
-            digest = await asyncio.to_thread(net.sha256_file, path)
-            if digest != entry.sha256:
-                raise WheelError("wheel changed after download (sha256 mismatch)")
+            if remove_first:
+                self._stage(job, "removing")
+                await asyncio.to_thread(self._manager.uninstall, entry.id, delete_data=False)
+                removed = True
             self._stage(job, "installing")
-            await asyncio.to_thread(self._manager.install, path)
-            if entry.id == PLUGIN_ID:
+            try:
+                digest = await asyncio.to_thread(net.sha256_file, path)
+                if digest != entry.sha256:
+                    raise WheelError("wheel changed after download (sha256 mismatch)")
+                await asyncio.to_thread(self._manager.install, path)
+            except Exception as exc:
+                if not removed:
+                    raise
+                raise OpenCatalogError(
+                    f"{entry.id} was removed but its data was kept; press Install again to "
+                    f"restore it ({self._error_text(exc)})") from exc
+            try:
                 await self._check_status(entry)
-                self._record_installed(entry, catalogue_url, digest)
-                job["stage"] = "restarting"
-                # The restart kills this process: persist the result first.
-                self._record_result(cid, {"ok": True, "result": result})
-                self._write_runtime()
-                await asyncio.to_thread(self._manager.restart, PLUGIN_ID)
-            else:
-                if then == "restart":
-                    self._stage(job, "restarting")
-                    await asyncio.to_thread(self._manager.restart, entry.id)
-                elif then == "enable":
-                    self._stage(job, "enabling")
-                    await asyncio.to_thread(self._manager.enable, entry.id)
-                try:
-                    await self._check_status(entry)
-                except _StatusMismatch as exc:
-                    await self._disable_mismatched(entry)
-                    raise ManagerError(
-                        f"{entry.id} was disabled: the installed plugin's id/version didn't "
-                        f"match the catalogue ({exc})") from None
-                self._record_installed(entry, catalogue_url, digest)
+            except _StatusMismatch as exc:
+                if entry.id == PLUGIN_ID:
+                    raise   # never disable ourselves; the restart doesn't happen
+                await self._disable_mismatched(entry)
+                raise ManagerError(
+                    f"{entry.id} was disabled: the installed plugin's id/version didn't "
+                    f"match the catalogue ({exc})") from None
+            self._record_installed(entry, catalogue_url, digest)
+            if entry.id == PLUGIN_ID:
+                await self._hand_off(cid, job, entry, result)
+            elif then == "restart":
+                self._stage(job, "restarting")
+                await asyncio.to_thread(self._manager.restart, entry.id)
+            elif then == "enable":
+                self._stage(job, "enabling")
+                await asyncio.to_thread(self._manager.enable, entry.id)
             self._stage(job, "done")
-        except asyncio.CancelledError:
-            job.update(stage="failed", error="interrupted")
+        except asyncio.CancelledError as exc:
+            if self._handoff != cid:
+                self._fail(job, exc)
             raise
         except Exception as exc:
-            text = self._error_text(exc)
-            job.update(stage="failed", error=text)
-            self._write_runtime()
-            raise OpenCatalogError(text) from exc
+            raise OpenCatalogError(self._fail(job, exc)) from exc
         finally:
             if private is not None:
                 shutil.rmtree(private, ignore_errors=True)
+
+    async def _hand_off(self, cid: str, job: dict[str, Any], entry,
+                        result: dict[str, Any]) -> None:
+        """openHop's restart of our own id SIGTERMs this process before the call returns:
+        persist the success (mailbox.json, runtime.json), then restart."""
+        job["stage"] = "restarting"
+        self._record_result(cid, {"ok": True, "result": result})
+        self._write_runtime()
+        self._handoff = cid
+        try:
+            await asyncio.to_thread(self._manager.restart, PLUGIN_ID)
+        except Exception as exc:
+            if self._stopping.is_set():
+                return   # we are being stopped by that restart; the success stands
+            self._handoff = None
+            raise ManagerError(
+                f"openCatalog {entry.version} is installed but the restart failed "
+                f"({self._error_text(exc)}); restart it from openHop's Plugins page") from None
 
     async def _disable_mismatched(self, entry) -> None:
         """Best effort after a W4 mismatch; a failure is logged, never masks the W4 error."""
@@ -660,6 +796,74 @@ class Service:
             return _short(exc, MAX_ERROR_LEN) or type(exc).__name__
         logger.error("internal error", exc_info=exc)
         return "internal error"
+
+    # --------------------------------------------------------- stored wheels ----
+
+    def _managed(self, plugin_id: str) -> bool:
+        return plugin_id in self._installed or plugin_id == PLUGIN_ID
+
+    async def _refresh_wheel_shas(self) -> None:
+        """For `adoptable`: hash openHop's stored wheel of each unmanaged plugin whose
+        installed version is the catalogue's (cached, so normally no hashing at all)."""
+        client = self._client
+        cat = client.cached if client is not None else None
+        want = []
+        for pid, r in self._rows.items():
+            e = cat.get(pid) if cat is not None else None
+            if e is not None and not self._managed(pid) and _version_of(r) == e.version:
+                want.append(pid)
+        if not want:
+            self._wheel_sha = {}
+            return
+
+        def hash_all() -> dict[str, Optional[str]]:
+            return {pid: self._stored_wheel_sha(pid) for pid in want}
+
+        self._wheel_sha = await asyncio.to_thread(hash_all)
+
+    def _stored_wheel_sha(self, plugin_id: str) -> Optional[str]:
+        """sha256 of the wheel openHop keeps in <plugins_root>/<id>/current/, or None when
+        anything about it is unexpected. Blocking; cached by (path, size, mtime)."""
+        if len(plugin_id) > MAX_PLUGIN_ID_LEN or not ID_RE.fullmatch(plugin_id):
+            return None
+        try:
+            return self._read_stored_wheel_sha(plugin_id)
+        except (OSError, ValueError, RuntimeError, IndexError) as exc:
+            logger.debug("stored wheel of %s unreadable: %s", plugin_id, type(exc).__name__)
+            return None
+
+    def _read_stored_wheel_sha(self, plugin_id: str) -> Optional[str]:
+        plugin_dir = self.data_dir.resolve().parents[1] / plugin_id
+        releases = (plugin_dir / "releases").resolve(strict=True)
+        current = (plugin_dir / "current").resolve(strict=True)
+        # `current` must resolve (through its symlink) to a release under releases/.
+        if current == releases or not current.is_relative_to(releases) or not current.is_dir():
+            return None
+        wheels = [p for p in current.iterdir() if p.name.endswith(".whl")]
+        if len(wheels) != 1:
+            return None
+        path = wheels[0]
+        # O_NOFOLLOW: no symlinked wheel; O_NONBLOCK: a FIFO can't block the open.
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_WHEEL_BYTES:
+                return None
+            key = (str(path), st.st_size, st.st_mtime_ns)
+            hit = self._hash_cache.get(plugin_id)
+            if hit is not None and hit[:3] == key:
+                return hit[3]
+            digest = hashlib.sha256()
+            total = 0
+            for block in iter(lambda: fh.read(HASH_CHUNK), b""):
+                total += len(block)
+                if total > MAX_WHEEL_BYTES:
+                    return None
+                digest.update(block)
+        sha = digest.hexdigest()
+        self._hash_cache[plugin_id] = (*key, sha)
+        return sha
 
     # ---------------------------------------------------------------- state ----
 
@@ -707,6 +911,9 @@ class Service:
         self._installed[entry.id] = {"repository": entry.repository, "version": entry.version,
                                      "sha256": digest, "catalogue_url": catalogue_url,
                                      "installed_at": self._clock()}
+        self._record_seq += 1
+        self._record_seqs[entry.id] = self._record_seq
+        self._wheel_sha.pop(entry.id, None)
         self._save_installed()
 
     def _load_mailbox(self) -> None:
@@ -772,12 +979,16 @@ class Service:
                     update = _newer(entry.version, version)
                 except InvalidVersion:
                     update = False
-            rows.append({"id": pid, "name": str(r.get("name") or pid), "version": version,
-                         "enabled": bool(r.get("enabled")),
+            managed = self._managed(pid)
+            name = _known_name(r) or (getattr(entry, "name", "") if entry is not None else "")
+            adoptable = (entry is not None and not managed and version.strip() == entry.version
+                         and self._wheel_sha.get(pid) == entry.sha256)
+            rows.append({"id": pid, "name": str(name or r.get("name") or pid),
+                         "version": version, "enabled": bool(r.get("enabled")),
                          "state": str(r.get("state") or "").lower(),
                          "catalogue_version": entry.version if entry is not None else None,
-                         "update_available": update,
-                         "managed": pid in self._installed or pid == PLUGIN_ID})
+                         "update_available": update, "managed": managed,
+                         "adoptable": adoptable})
         return rows
 
     def runtime_payload(self) -> dict[str, Any]:

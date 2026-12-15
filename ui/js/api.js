@@ -94,35 +94,57 @@ async function api(method, url, body) {
   }
   return data;
 }
-async function fetchConfig() {
+async function fetchConfig(keepCmd) {
   const r = await api('GET', API_SETTINGS + '?id=' + encodeURIComponent(PLUGIN_ID));
   const c = r.config || r.saved || r.defaults || {};
   const out = JSON.parse(JSON.stringify(isObj(c) ? c : {}));
-  delete out._cmd; delete out._runtime;
+  if (!keepCmd) delete out._cmd;
   return out;
 }
 async function postConfig(config) {
-  const body = JSON.parse(JSON.stringify(config)); delete body._runtime;
-  return api('POST', API_SETTINGS, { id: PLUGIN_ID, config: body, restart: false });
+  return api('POST', API_SETTINGS, { id: PLUGIN_ID, config, restart: false });
 }
 async function fetchRuntime() {
   const r = await api('GET', API_RUNTIME + '?id=' + encodeURIComponent(PLUGIN_ID));
   return isObj(r.runtime) ? r.runtime : {};
 }
 
-/* Command id: c-<ms>-<1-16 of [a-z0-9]>. */
+/* app.js fills these in: the repeater's clock, whether a command id is done, a runtime re-read. */
+const cmdCtx = { now: () => Date.now(), isProcessed: () => false, refresh: async () => {} };
+
+/* Command id: c-<repeater ms>-<1-16 of [a-z0-9]>. The ms come from the repeater's clock. */
 function cmdId() {
   const a = new Uint8Array(8);
   crypto.getRandomValues(a);
   let s = '';
   for (const b of a) s += '0123456789abcdefghijklmnopqrstuvwxyz'[b % 36];
-  return 'c-' + Date.now() + '-' + s;
+  return 'c-' + Math.round(cmdCtx.now()) + '-' + s;
 }
-/* Re-read the saved config, add _cmd, save the lot, so other keys are never clobbered. */
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// A saved _cmd is still pending if the service hasn't processed it AND it is young enough
+// to run: the service ignores ids older than 10 min (CMD_MAX_AGE_S), and runtime.json lists
+// only the last 50 processed ids, so an old id missing from that list must not block forever.
+const CMD_MAX_AGE_MS = 10 * 60 * 1000;
+function hasOpenCmd(c) {
+  if (!isObj(c) || typeof c.id !== 'string' || !c.id || cmdCtx.isProcessed(c.id)) return false;
+  const m = /^c-([0-9]{13})-/.exec(c.id);
+  return !!m && cmdCtx.now() - Number(m[1]) <= CMD_MAX_AGE_MS;
+}
+
+/* Re-read the saved config, add _cmd, save the lot, so other keys are never clobbered.
+ * A _cmd the service hasn't processed yet is never overwritten: wait for it (up to 15 s). */
 async function sendCmd(action, args) {
-  const id = cmdId();
-  const payload = await fetchConfig();
-  payload._cmd = { id, action, args: args || {} };
-  await postConfig(payload);
-  return id;
+  const deadline = Date.now() + 15000;
+  for (;;) {
+    const payload = await fetchConfig(true);
+    if (!hasOpenCmd(payload._cmd)) {
+      const id = cmdId();
+      payload._cmd = { id, action, args: args || {} };
+      await postConfig(payload);
+      return id;
+    }
+    if (Date.now() > deadline) throw new Error('Another action is still waiting for the service. Try again in a moment.');
+    await sleep(1000);
+    await cmdCtx.refresh();
+  }
 }
