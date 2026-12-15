@@ -82,3 +82,4 @@ python -m venv .venv && .venv/bin/pip install -e '.[dev]'
 ## License
 
 MIT, see `LICENSE`.
+Licenses and attribution, outside services and what leaves the repeater: [docs/ATTRIBUTION.md](docs/ATTRIBUTION.md).

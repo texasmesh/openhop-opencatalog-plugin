@@ -371,3 +371,39 @@ input[aria-invalid="true"] { border-color: var(--fault); box-shadow: inset 3px 0
 
 /* Settings: the disclaimer reads as prose, kept to a comfortable line length. */
 .disclaimer p { max-width: 68ch; margin: 0; }
+
+/* ---------------------------------------------------------------- About tab (js/about.js) */
+.about-sec { display: block; }
+.about-sec p { max-width: 75ch; margin: 0 0 var(--s3); }
+.about-sec .panel-title { margin: 0 0 var(--s4); }
+.about-sec .about-lead { margin: calc(-1 * var(--s2)) 0 var(--s4); }
+.about-lead { color: var(--muted); font-size: var(--t1); margin: calc(-1 * var(--s2)) 0 var(--s4); }
+.about-ver { font-family: var(--font); font-size: var(--t2); font-weight: 600; color: var(--muted); letter-spacing: 0; }
+.about-links, .about-acks { margin: var(--s3) 0 0; padding-left: var(--s4); }
+.about-links { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); }
+.about-acks li { margin-bottom: var(--s2); }
+.about-sec a { color: var(--signal-ink); overflow-wrap: anywhere; }
+.about-toggle { margin-bottom: var(--s3); }
+.about-text { margin: 0; padding: var(--s3) var(--s4); max-height: 420px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+  font: 400 var(--t1)/1.5 var(--mono); color: var(--ink-2); background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-sm); }
+.about-details { border-top: 1px solid var(--line); padding: var(--s2) 0; }
+.about-details:first-of-type { border-top: 0; }
+.about-details summary { cursor: pointer; font-weight: 600; min-height: 32px; padding: var(--s1) 0; }
+.about-details[open] .about-text { margin-top: var(--s2); }
+.about-tablewrap { overflow-x: auto; }
+.about-table { width: 100%; border-collapse: collapse; font-size: var(--t1); }
+.about-table th { text-align: left; color: var(--muted); font-weight: 600; padding: var(--s2) var(--s3) var(--s2) 0; border-bottom: 1px solid var(--line-strong); white-space: nowrap; }
+.about-table td { padding: var(--s2) var(--s3) var(--s2) 0; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+.about-table td:last-child a { white-space: nowrap; }
+.about-note { display: block; color: var(--muted); }
+.about-kind { display: inline-block; font-size: 12px; font-weight: 700; line-height: 1; padding: 4px 8px; border-radius: 999px; color: var(--amber-ink); background: var(--amber-soft); white-space: nowrap; }
+@media (max-width: 600px) {
+  .about-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .about-table, .about-table tbody, .about-table tr, .about-table td { display: block; width: 100%; }
+  .about-table tr { border: 1px solid var(--line); border-radius: var(--r-sm); padding: var(--s2) var(--s3); margin-bottom: var(--s3); background: var(--raised); }
+  .about-table td { border: 0; padding: var(--s1) 0; display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: var(--s3); }
+  .about-table td:empty { display: none; }
+  .about-table td > .about-kind { justify-self: start; }
+  .about-table td::before { content: attr(data-label); color: var(--muted); font-weight: 600; }
+}
+.about-root { display: grid; gap: var(--s4); min-width: 0; }
