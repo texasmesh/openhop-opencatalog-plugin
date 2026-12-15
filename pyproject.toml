@@ -1,0 +1,57 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openhop-opencatalog-plugin"
+version = "1.0.0"
+description = "openCatalog: browse a GitHub-hosted plugin catalogue and install, update, enable or remove openHop Repeater plugins from one page"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "zfouts" }]
+keywords = ["openhop", "plugins", "catalogue", "meshcore"]
+dependencies = [
+  "packaging>=23",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.2.0",
+  "pytest-asyncio>=0.23.0",
+  "ruff>=0.6.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/zfouts/openhop-opencatalog-plugin"
+
+[project.scripts]
+openhop-opencatalog = "opencatalog.main:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["opencatalog*"]
+
+# The plugin manager discovers manifests under share/openhop/plugins/<id>/ and
+# serves the UI subtree named by the manifest's ui.entry from there.
+# Every new ui/ subdirectory needs its own line here or it is left out of the wheel.
+[tool.setuptools.data-files]
+"share/openhop/plugins/opencatalog" = ["openhop-plugin.json"]
+"share/openhop/plugins/opencatalog/ui" = ["ui/index.html", "ui/icon.png"]
+"share/openhop/plugins/opencatalog/ui/css" = ["ui/css/*.css"]
+"share/openhop/plugins/opencatalog/ui/js" = ["ui/js/*.js"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+addopts = "-q"
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
