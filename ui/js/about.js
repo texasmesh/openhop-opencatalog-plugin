@@ -20,7 +20,7 @@ function renderAbout(container, opts) {
     .then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
     .then((d) => {
       if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('not an object');
-      container.replaceChildren(...aboutSections(d));
+      container.replaceChildren(...aboutSections(d, opts));
       container.dataset.about = 'done';
     })
     .catch(() => {
@@ -29,7 +29,8 @@ function renderAbout(container, opts) {
     });
 }
 
-function aboutSections(d) {
+function aboutSections(d, opts) {
+  opts = opts || {};
   const txt = (v, max = 400) => (typeof v === 'string' ? v.slice(0, max) : typeof v === 'number' && isFinite(v) ? String(v) : '');
   const list = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object' && !Array.isArray(x)) : []);
   const safeUrl = (u) => { try { const x = new URL(String(u)); return x.protocol === 'https:' && x.href.length <= 600 ? x.href : ''; } catch (_) { return ''; } };
