@@ -42,7 +42,7 @@ openCatalog can't disable or remove itself. Use openHop's **Plugins** page for t
 | Refresh every (hours) | `6` | How often to re-read the catalogue, from 1 to 168 |
 
 openCatalog reads `https://raw.githubusercontent.com/<repository>/<branch>/catalogue.json`.
-**Refresh catalogue now** re-reads it at once, at most once a minute.
+**Refresh catalogue now** re-reads it at once, at most once a minute. Opening the page also re-reads it if the copy openCatalog has is more than 10 minutes old, so new plugins and versions show up without waiting for the next scheduled refresh.
 
 ### Use your own catalogue
 
@@ -82,3 +82,4 @@ python -m venv .venv && .venv/bin/pip install -e '.[dev]'
 ## License
 
 MIT, see `LICENSE`.
+Licenses and attribution, outside services and what leaves the repeater: [docs/ATTRIBUTION.md](docs/ATTRIBUTION.md).

@@ -5,7 +5,7 @@ const POLL_MS = 2000, FAST_MS = 700, STALE_S = 20, NO_ANSWER_MS = 45000;
 const STAGES = ['downloading', 'verifying', 'removing', 'installing', 'enabling', 'restarting'];
 const CORE_STAGES = ['downloading', 'verifying', 'installing'];
 const STAGE_LABEL = { downloading: 'Downloading', verifying: 'Verifying', removing: 'Removing old version', installing: 'Installing', enabling: 'Enabling', restarting: 'Restarting', done: 'Done', failed: 'Failed' };
-const VIEWS = [['browse', 'Browse'], ['installed', 'Installed'], ['settings', 'Settings']];
+const VIEWS = [['browse', 'Browse'], ['installed', 'Installed'], ['settings', 'Settings'], ['about', 'About']];
 const DEFAULT_REPO = 'zfouts/opencatalog', DEFAULT_REF = 'main';
 
 let rt = null;               // last runtime.json (object) or null
@@ -526,6 +526,22 @@ function selfItem(p) {
     sub: "This page. Disable or remove it from openHop's Plugins page.", version: versionNode(p, e), action, menu: null, drawer: null });
 }
 
+// ---------------------------------------------------------------- About tab
+function buildAbout() {
+  // Same wording as the disclaimer on openbot.party, adapted to this page.
+  const ext = (href, text) => h('a', { href, text, target: '_blank', rel: 'noopener noreferrer' });
+  const notice = h('section', { class: 'panel about-sec disclaimer', 'aria-labelledby': 'st-disclaimer' },
+    h('h2', { class: 'panel-title display', id: 'st-disclaimer', text: 'Read this first' }),
+    h('p', { text: "openCatalog and every plugin it installs are open-source software with no warranty, and we aren't responsible for what happens when you run them. That includes plugins from our own catalogue. We do everything we can to make sure nothing malicious gets in, and we test and run what we list ourselves. But we're human: mistakes happen, and any software can have bugs or security holes nobody has found yet." }),
+    h('p', { text: "openHop plugins aren't sandboxed. They run with your repeater's full permissions, so do your own checks before you install anything. That goes double for other catalogues: if you point openCatalog at a fork of ours or someone else's, we haven't looked at what it lists. Whoever controls a catalogue decides what your repeater installs, so only use one run by someone you trust." }),
+    h('p', { class: 'muted' }, 'openCatalog and the opencatalog catalogue are open source under the ',
+      ext('https://github.com/zfouts/openhop-opencatalog-plugin/blob/main/LICENSE', 'MIT license'),
+      ", provided as is, with no warranty. We're not affiliated with or endorsed by the openHop project. More at ",
+      ext('https://openbot.party', 'openbot.party'), '.'));
+  const rest = h('div', { class: 'about-root' });
+  const root = h('div', { class: 'stack' }, notice, rest);
+  return { root, update: () => renderAbout(rest, { skipDisclaimer: true }) };
+}
 // ---------------------------------------------------------------- Settings
 function buildSettings() {
   const field = (id, type, extra) => h('input', Object.assign({ type, id, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', inputmode: 'text', 'aria-describedby': id + '-hint ' + id + '-err' }, extra || {}));
@@ -619,16 +635,8 @@ function buildSettings() {
   }
 
   const refreshBtnHost = h('div');
-  // Same wording as the disclaimer on openbot.party, adapted to this page.
-  const ext = (href, text) => h('a', { href, text, target: '_blank', rel: 'noopener noreferrer' });
-  const disclaimer = h('section', { class: 'sub stack disclaimer', 'aria-labelledby': 'st-disclaimer' },
-    h('h3', { id: 'st-disclaimer', text: 'Read this first' }),
-    h('p', { text: "openCatalog and every plugin it installs are open-source software with no warranty, and we aren't responsible for what happens when you run them. That includes plugins from our own catalogue. We do everything we can to make sure nothing malicious gets in, and we test and run what we list ourselves. But we're human: mistakes happen, and any software can have bugs or security holes nobody has found yet." }),
-    h('p', { text: "openHop plugins aren't sandboxed. They run with your repeater's full permissions, so do your own checks before you install anything. That goes double for other catalogues: if you point openCatalog at a fork of ours or someone else's, we haven't looked at what it lists. Whoever controls a catalogue decides what your repeater installs, so only use one run by someone you trust." }),
-    h('p', { class: 'muted' }, 'openCatalog and the opencatalog catalogue are open source under the ',
-      ext('https://github.com/zfouts/openhop-opencatalog-plugin/blob/main/LICENSE', 'MIT license'),
-      ", provided as is, with no warranty. We're not affiliated with or endorsed by the openHop project. More at ",
-      ext('https://openbot.party', 'openbot.party'), '.'));
+  const disclaimer = h('p', { class: 'sub muted disclaimer' }, 'Read this first: no warranty, and plugins are not sandboxed. ',
+    h('a', { href: '#about', text: 'Read the full notice on the About tab.', on: { click: (e) => { e.preventDefault(); go('about', true); } } }));
   const root = h('section', { 'aria-labelledby': 'pt-settings', class: 'panel' },
     h('div', { class: 'panel-head' }, h('h2', { class: 'panel-title display', id: 'pt-settings', text: 'Settings' })), form,
     h('section', { class: 'sub stack', 'aria-labelledby': 'st-status' }, h('h3', { id: 'st-status', text: 'Catalogue status' }), info, refreshBtnHost),
@@ -812,11 +820,27 @@ async function refreshRuntime() {
     if (!rt) rt = {};
   }
 }
+// Opening the page asks for a fresh catalogue once, when the cached one is more than
+// AUTO_REFRESH_S old by the service's own clock (so a wrong browser clock doesn't matter).
+// The service still answers at most once a minute and returns its cached list sooner.
+const AUTO_REFRESH_S = 600;
+let autoRefreshTried = false;
+function maybeAutoRefresh() {
+  // Wait for the service to report in (actions are locked until then), and for any
+  // action already running; then decide once.
+  if (autoRefreshTried || locked()) return;
+  autoRefreshTried = true;
+  const c = rt && isObj(rt.catalogue) ? rt.catalogue : {};
+  const at = Number(c.fetched_at), now = Number(rt.updated_at);
+  if (c.fetched_at != null && Number.isFinite(at) && Number.isFinite(now) && now - at < AUTO_REFRESH_S) return;
+  run('refresh', {}, '*');
+}
 function poll() {
   if (polling) return polling;
   clearTimeout(timer);
   polling = (async () => {
     await refreshRuntime();
+    maybeAutoRefresh();
     observeJob();
     pumpQueue();
     // Redraw only when something visible changed. The service rewrites runtime.json every
@@ -840,7 +864,7 @@ function boot() {
   };
   cmdCtx.refresh = refreshRuntime;
   buildTabs();
-  viewApi.browse = buildBrowse(); viewApi.installed = buildInstalled(); viewApi.settings = buildSettings();
+  viewApi.browse = buildBrowse(); viewApi.installed = buildInstalled(); viewApi.settings = buildSettings(); viewApi.about = buildAbout();
   for (const [k] of VIEWS) els.view.append(viewApi[k].root);
   const start = location.hash.slice(1);
   go(VIEWS.some(([k]) => k === start) ? start : 'browse');

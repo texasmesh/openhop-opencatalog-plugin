@@ -90,6 +90,42 @@ jobs:
       - name: Build wheel
         run: python -m build --wheel
 
+      - name: Write the SBOM
+        run: python scripts/make_sbom.py dist/*.whl --out dist/sbom.cdx.json
+
+      # ui/about.json needs about/about.toml (docs/ABOUT.md); until a repo has one,
+      # the About steps are skipped with a notice so CI stays green.
+      - name: Look for about/about.toml
+        id: about
+        shell: bash
+        run: |
+          if [[ -f about/about.toml ]]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::about/about.toml is missing; skipping ui/about.json (see docs/ABOUT.md)"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Generate ui/about.json
+        if: steps.about.outputs.present == 'true'
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: python scripts/make_about.py --sbom dist/sbom.cdx.json --tag "${RELEASE_TAG}" --out ui/about.json
+
+      - name: Check the committed ui/about.json is current
+        if: steps.about.outputs.present == 'true'
+        # A warning, not a failure: dependencies float, so an upstream release can change the
+        # generated software list with no code change here. The wheel always ships the fresh copy.
+        run: |
+          python scripts/make_about.py --check ui/about.json || \
+            echo "::warning::ui/about.json is out of date (a dependency or about.toml changed). The wheel uses the regenerated copy; regenerate and commit it."
+
+      - name: Rebuild the wheel with the fresh ui/about.json
+        if: steps.about.outputs.present == 'true'
+        run: |
+          rm -rf build dist/*.whl
+          python -m build --wheel
+
       - name: Check every ui/ file is in the wheel
         run: python scripts/check_wheel_ui.py dist/*.whl
 
@@ -182,6 +218,7 @@ jobs:
             dist/*.whl
             dist/*.sha256
             dist/catalogue-entry.json
+            dist/sbom.cdx.json
           if-no-files-found: error
 
       - name: Upload release notes for the publish job
@@ -221,7 +258,7 @@ jobs:
           # Recreate rather than edit: the edge tag must move to this commit and
           # wheels from an older version number must not linger as assets.
           gh release delete edge --yes --cleanup-tag || true
-          gh release create edge dist/*.whl dist/*.sha256 dist/catalogue-entry.json \
+          gh release create edge dist/*.whl dist/*.sha256 dist/catalogue-entry.json dist/sbom.cdx.json \
             --target "${GITHUB_SHA}" \
             --prerelease \
             --title "Edge build (main @ ${GITHUB_SHA::7})" \
@@ -238,3 +275,4 @@ jobs:
             dist/*.whl
             dist/*.sha256
             dist/catalogue-entry.json
+            dist/sbom.cdx.json

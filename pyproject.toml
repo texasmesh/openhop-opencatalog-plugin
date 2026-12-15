@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openhop-opencatalog-plugin"
-version = "1.0.1"
+version = "1.1.0"
 description = "openCatalog: browse a GitHub-hosted plugin catalogue and install, update, enable or remove openHop Repeater plugins from one page"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -38,7 +38,7 @@ include = ["opencatalog*"]
 # Every new ui/ subdirectory needs its own line here or it is left out of the wheel.
 [tool.setuptools.data-files]
 "share/openhop/plugins/opencatalog" = ["openhop-plugin.json"]
-"share/openhop/plugins/opencatalog/ui" = ["ui/index.html", "ui/icon.png", "ui/logo.png"]
+"share/openhop/plugins/opencatalog/ui" = ["ui/index.html", "ui/icon.png", "ui/logo.png", "ui/*.json"]
 "share/openhop/plugins/opencatalog/ui/css" = ["ui/css/*.css"]
 "share/openhop/plugins/opencatalog/ui/js" = ["ui/js/*.js"]
 "share/openhop/plugins/opencatalog/ui/fonts" = ["ui/fonts/*.ttf", "ui/fonts/OFL.txt"]

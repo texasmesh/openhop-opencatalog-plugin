@@ -1,0 +1,99 @@
+# The About tab and SBOM source for openCatalog (contract: docs/ABOUT.md).
+# Keep it in step with docs/ATTRIBUTION.md. Python packages come from the SBOM: don't list them here.
+
+[plugin]
+summary = "openCatalog browses a GitHub-hosted plugin catalogue and installs, updates, enables, disables or removes openHop Repeater plugins from one page. It installs only pinned releases: each wheel is downloaded from GitHub Releases and checked against the sha256 the catalogue lists before openHop's plugin manager installs it."
+copyright = "Copyright (c) 2026 openhop-opencatalog-plugin contributors"
+license = "MIT"
+
+[[links]]
+label = "Source code"
+url = "https://github.com/zfouts/openhop-opencatalog-plugin"
+
+[[links]]
+label = "Releases"
+url = "https://github.com/zfouts/openhop-opencatalog-plugin/releases"
+
+[[links]]
+label = "Changelog"
+url = "https://github.com/zfouts/openhop-opencatalog-plugin/blob/main/CHANGELOG.md"
+
+[[links]]
+label = "Report an issue"
+url = "https://github.com/zfouts/openhop-opencatalog-plugin/issues"
+
+[[links]]
+label = "Default catalogue (zfouts/opencatalog)"
+url = "https://github.com/zfouts/opencatalog"
+
+[[services]]
+name = "GitHub"
+used_for = "The catalogue (raw.githubusercontent.com), plugin wheels (GitHub Releases), and the plugin logos the catalogue lists"
+terms = "GitHub's raw file hosting, release downloads and image hosts, under GitHub's Terms of Service"
+url = "https://docs.github.com/en/site-policy/github-terms/github-terms-of-service"
+
+[[services]]
+name = "A catalogue you choose (optional)"
+used_for = "The plugin list, when Settings names another GitHub repo or a catalogue URL"
+terms = "Under its operator's terms. Whoever runs a catalogue decides what this repeater can install."
+url = "https://github.com/zfouts/opencatalog"
+
+[[egress]]
+to = "GitHub (raw.githubusercontent.com)"
+what = "GET for catalogue.json from zfouts/opencatalog on main, or the repo and branch or tag set in Settings. User-Agent openhop-opencatalog. Nothing about this repeater or its plugins is sent."
+when = "At start, every refresh_hours (default 6), on Refresh catalogue now (at most once a minute), when the source changes, and before an install or update if the copy is over 10 minutes old"
+
+[[egress]]
+to = "A catalogue URL you set (optional)"
+what = "The same GET, to that HTTPS URL instead of GitHub"
+when = "As above, only while catalogue_url is set"
+
+[[egress]]
+to = "GitHub Releases (github.com, redirected to release-assets.githubusercontent.com)"
+what = "GET for the plugin's release wheel at the wheel_url the catalogue lists. User-Agent openhop-opencatalog."
+when = "Only when you install or update a plugin on the page, or hand one to openCatalog and it has to be reinstalled"
+
+[[egress]]
+to = "openHop's plugin manager on this repeater (local socket plugin-manager.sock)"
+what = "Requests to list plugins and read one's status, and to install a downloaded wheel (its local path), enable, disable, restart or uninstall a plugin. Stays on this machine."
+when = "Every 5 seconds for the plugin list; the rest when you ask for them on the page"
+
+[[egress]]
+to = "From your browser: GitHub image hosts (raw.githubusercontent.com, github.com, avatars.githubusercontent.com, user-images.githubusercontent.com)"
+what = "Requests for the plugin logos the catalogue lists, sent with no Referer. Other hosts are never loaded."
+when = "While the page shows a plugin that has a logo"
+
+[[egress]]
+to = "Anywhere else"
+what = "Nothing else; no telemetry"
+when = "Never"
+
+[[bundled]]
+name = "Michroma"
+kind = "font"
+license = "OFL-1.1"
+url = "https://github.com/googlefonts/Michroma-font"
+license_file = "ui/fonts/OFL.txt"
+notes = "Page and panel titles (ui/fonts/Michroma-Regular.ttf). Copyright 2011 The Michroma Project Authors."
+
+[[bundled]]
+name = "openCatalog logo"
+kind = "artwork"
+license = "MIT"
+url = "https://github.com/zfouts/openhop-opencatalog-plugin/blob/main/assets/logo.png"
+notes = "assets/logo.png, ui/logo.png and ui/icon.png. Provided by the project owner; part of this project, under its license."
+
+[[acknowledgements]]
+text = "openHop's own plugin catalogue (openhop-dev/openhop-plugin-catalogue): openCatalog reads the same schema-2 format, so an entry works in both, and its checks on catalogue entries and wheel URLs follow openHop's."
+url = "https://github.com/openhop-dev/openhop-plugin-catalogue"
+
+[[acknowledgements]]
+text = "openHop Repeater (openhop-dev), whose plugin manager does the installing. openCatalog is one of its plugins."
+url = "https://github.com/openhop-dev"
+
+[[acknowledgements]]
+text = "OpenBot, whose page and service set the pattern openCatalog follows: commands through the plugin's settings, state through runtime.json, and updates through openHop's plugin manager."
+url = "https://github.com/zfouts/openhop-openbot-plugin"
+
+[disclaimer]
+text = "openCatalog and every plugin it installs are open-source software with no warranty, and we aren't responsible for what happens when you run them. That includes plugins from our own catalogue. We do everything we can to make sure nothing malicious gets in, and we test and run what we list ourselves, but we're human: mistakes happen, and any software can have bugs or security holes nobody has found yet. openHop plugins aren't sandboxed. They run with your repeater's full permissions, so do your own checks before you install anything. That goes double for other catalogues: if you point openCatalog at a fork of ours or someone else's, we haven't looked at what it lists. Whoever controls a catalogue decides what your repeater installs, so only use one run by someone you trust. openCatalog and the opencatalog catalogue are open source under the MIT license, provided as is, with no warranty. We're not affiliated with or endorsed by the openHop project."
