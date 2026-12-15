@@ -540,7 +540,7 @@ function buildAbout() {
       ext('https://openbot.party', 'openbot.party'), '.'));
   const rest = h('div', { class: 'about-root' });
   const root = h('div', { class: 'stack' }, notice, rest);
-  return { root, update: () => renderAbout(rest) };
+  return { root, update: () => renderAbout(rest, { skipDisclaimer: true }) };
 }
 // ---------------------------------------------------------------- Settings
 function buildSettings() {

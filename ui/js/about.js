@@ -9,7 +9,10 @@ const ABOUT_URL = 'about.json';
 const ABOUT_NONE = "About information isn't available in this build.";
 const ABOUT_KINDS = { 'vendored-code': 'Vendored code', font: 'Font', artwork: 'Artwork', data: 'Data' };
 
-function renderAbout(container) {
+function renderAbout(container, opts) {
+  // opts.skipDisclaimer: the page already shows the disclaimer prominently (openCatalog's
+  // "Read this first"), so don't repeat it at the bottom.
+  opts = opts || {};
   if (container.dataset.about) return;   // already loading or drawn: the tab can call this on every redraw
   container.dataset.about = 'loading';
   container.replaceChildren(h('p', { class: 'muted', role: 'status', text: 'Loading…' }));
@@ -109,7 +112,7 @@ function aboutSections(d) {
 
   // 8. Disclaimer
   const disc = txt(d.disclaimer && typeof d.disclaimer === 'object' ? d.disclaimer.text : d.disclaimer, 3000);
-  if (disc) out.push(section('Disclaimer', null, h('p', { text: disc })));
+  if (disc && !opts.skipDisclaimer) out.push(section('Disclaimer', null, h('p', { text: disc })));
 
   // 9. SBOM
   const sb = d.sbom && typeof d.sbom === 'object' ? d.sbom : null;
