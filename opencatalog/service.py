@@ -773,7 +773,8 @@ class Service:
                 except InvalidVersion:
                     update = False
             rows.append({"id": pid, "name": str(r.get("name") or pid), "version": version,
-                         "enabled": bool(r.get("enabled")), "state": str(r.get("state") or ""),
+                         "enabled": bool(r.get("enabled")),
+                         "state": str(r.get("state") or "").lower(),
                          "catalogue_version": entry.version if entry is not None else None,
                          "update_available": update,
                          "managed": pid in self._installed or pid == PLUGIN_ID})

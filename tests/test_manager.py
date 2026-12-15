@@ -187,6 +187,21 @@ def test_non_list_result(short_dir):
         PluginManager(sock).list()
 
 
+def test_list_unwraps_openhop_plugins_object(short_dir):
+    # openHop's real answer (repeater/plugins/ipc.py _op_list): {"plugins": [...]}
+    sock = short_dir / "pm.sock"
+    rows = [{"id": "openhop.openbot", "version": "2.1.0", "state": "RUNNING"}]
+    serve(sock, [lines(ok({"plugins": rows}))])
+    assert PluginManager(sock).list() == rows
+
+
+def test_list_rejects_plugins_that_is_not_a_list(short_dir):
+    sock = short_dir / "pm.sock"
+    serve(sock, [lines(ok({"plugins": {"x": 1}}))])
+    with pytest.raises(ManagerError):
+        PluginManager(sock).list()
+
+
 def test_oversize_response(short_dir, monkeypatch):
     monkeypatch.setattr(manager, "MAX_RESPONSE_BYTES", 1024)
     sock = short_dir / "pm.sock"

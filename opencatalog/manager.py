@@ -104,9 +104,12 @@ class PluginManager:
             return resp.get("result")
 
     def list(self) -> list[dict[str, Any]]:
-        """op "list". Each item has at least id, name, version, enabled, state, source,
-        repository (openHop runtime.status_dict). Non-list result → ManagerError."""
+        """op "list". openHop answers {"plugins": [...]} (ipc.py _op_list); a bare list is
+        accepted too. Each item has at least id, name, version, enabled, state, source,
+        repository (openHop runtime.status_dict). Any other shape → ManagerError."""
         result = self.call("list")
+        if isinstance(result, dict):
+            result = result.get("plugins")
         if not isinstance(result, list):
             raise ManagerError("unexpected plugin list from the plugin manager")
         return result
