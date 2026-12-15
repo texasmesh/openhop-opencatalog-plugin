@@ -368,3 +368,6 @@ input[aria-invalid="true"] { border-color: var(--fault); box-shadow: inset 3px 0
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* Settings: the disclaimer reads as prose, kept to a comfortable line length. */
+.disclaimer p { max-width: 68ch; margin: 0; }

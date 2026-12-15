@@ -619,9 +619,20 @@ function buildSettings() {
   }
 
   const refreshBtnHost = h('div');
+  // Same wording as the disclaimer on openbot.party, adapted to this page.
+  const ext = (href, text) => h('a', { href, text, target: '_blank', rel: 'noopener noreferrer' });
+  const disclaimer = h('section', { class: 'sub stack disclaimer', 'aria-labelledby': 'st-disclaimer' },
+    h('h3', { id: 'st-disclaimer', text: 'Read this first' }),
+    h('p', { text: "openCatalog and every plugin it installs are open-source software with no warranty, and we aren't responsible for what happens when you run them. That includes plugins from our own catalogue. We do everything we can to make sure nothing malicious gets in, and we test and run what we list ourselves. But we're human: mistakes happen, and any software can have bugs or security holes nobody has found yet." }),
+    h('p', { text: "openHop plugins aren't sandboxed. They run with your repeater's full permissions, so do your own checks before you install anything. That goes double for other catalogues: if you point openCatalog at a fork of ours or someone else's, we haven't looked at what it lists. Whoever controls a catalogue decides what your repeater installs, so only use one run by someone you trust." }),
+    h('p', { class: 'muted' }, 'openCatalog and the opencatalog catalogue are open source under the ',
+      ext('https://github.com/zfouts/openhop-opencatalog-plugin/blob/main/LICENSE', 'MIT license'),
+      ", provided as is, with no warranty. We're not affiliated with or endorsed by the openHop project. More at ",
+      ext('https://openbot.party', 'openbot.party'), '.'));
   const root = h('section', { 'aria-labelledby': 'pt-settings', class: 'panel' },
     h('div', { class: 'panel-head' }, h('h2', { class: 'panel-title display', id: 'pt-settings', text: 'Settings' })), form,
-    h('section', { class: 'sub stack', 'aria-labelledby': 'st-status' }, h('h3', { id: 'st-status', text: 'Catalogue status' }), info, refreshBtnHost));
+    h('section', { class: 'sub stack', 'aria-labelledby': 'st-status' }, h('h3', { id: 'st-status', text: 'Catalogue status' }), info, refreshBtnHost),
+    disclaimer);
 
   fetchConfig().then((c) => {
     repo.value = str(c.catalogue_repo, 100) || DEFAULT_REPO;
