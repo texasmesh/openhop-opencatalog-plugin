@@ -270,6 +270,81 @@ honor them.
 
 **Inherent to openHop, accepted:** no socket auth and no sandbox (any plugin
 can do what openCatalog does); pip resolves a plugin's dependencies
-unpinned; a TOCTOU window remains between our re-hash and the manager opening
-the wheel until openHop's IPC `install` accepts an `expected_sha256`
-(upstream ask). Deferred: an ed25519-signed catalogue.
+unpinned; a TOCTOU window remains between our re-hash and the manager's
+`stage_upload` copy of the wheel (openHop 1.1.5 copies it before acknowledging the
+install), until openHop's IPC `install` accepts an `expected_sha256` (upstream ask). Deferred: an ed25519-signed catalogue.
+
+## Revision 2 (second review: code review against openHop 1.1.5 + UX review)
+
+These contracts override the sections above where they differ.
+
+### openHop facts this relies on (checked against openHop 1.1.5 source and a live repeater)
+
+- IPC `list` answers `{"plugins": [...]}`; `state` values are uppercase (`RUNNING`).
+  openCatalog lowercases them in runtime.json.
+- `restart` of our own id kills this process (SIGTERM to the process group, SIGKILL
+  after 5 s) **before** the IPC call returns.
+- `install` of a version already in `releases/<version>/` reuses that venv, and pip skips
+  a wheel whose version is already installed. So reinstalling the same version does not
+  replace the Python code. `uninstall(delete_data=false)` removes `releases/` and
+  `state.json` and keeps `data/`.
+- openHop keeps each installed wheel: `<plugins_root>/<id>/current/<wheel>.whl`, where
+  `current` is a symlink to `releases/<version>` and `plugins_root =
+  OPENHOP_PLUGIN_DATA.parents[1]`.
+- POST settings replaces config.json wholesale (last writer wins) and never strips `_cmd`.
+- Socket path: `<state>/plugin-manager.sock`, or, when that path is longer than 92 bytes,
+  `/tmp/openhop-plugin-<sha256(path)[:16]>.sock` (storage.py). `OPENHOP_PLUGIN_SOCKET`
+  overrides both.
+
+### Taking over a plugin from another source ("Manage with openCatalog")
+
+The `install` action with `replace: true` on an installed plugin that openCatalog doesn't manage:
+
+- **Adopt** when the installed version equals the catalogue entry's version and the
+  sha256 of the single `*.whl` in `<plugins_root>/<id>/current/` equals `entry.sha256`.
+  The code is byte-identical, so nothing is installed or restarted. The service only records
+  provenance. Result: `{"plugin_id", "version", "adopted": true}`.
+- **Reinstall** otherwise: download and verify as usual, then `uninstall(delete_data=false)`
+  → `install` → `enable` only if it was enabled before. Data is kept; the plugin is offline
+  briefly. Result: `{"plugin_id", "version", "adopted": false}`. If the install fails
+  after the uninstall, the error says the plugin was removed but its data kept, and that
+  pressing Install again restores it.
+
+runtime.json `installed[]` rows gain `adoptable: bool` (true exactly when the Adopt
+condition holds; computed by the service, with the hash cached by (path, size, mtime)).
+They also gain `name` from the catalogue when openHop's is missing.
+
+### Jobs
+
+- `job` gains `stages` (the ordered list of stages this job will run, ending in `done`), `failed_stage` (the stage that was running when the job failed; null otherwise)
+  and `plugin_name`.
+- Stages are only those that apply: install = downloading → verifying → installing →
+  enabling (only when enabling) → done; update = … → installing → restarting (only if
+  enabled) → done; reinstall-replace adds `removing` before `installing`.
+- Provenance is recorded right after `install` plus the W4 status check, **before**
+  enable/restart, so a failed enable leaves the plugin managed (the job still fails).
+- **Self-update hand-off:** the service records success in mailbox.json and runtime.json,
+  sets a hand-off flag, then calls `restart`. Cancellation or SIGTERM after the hand-off must
+  not overwrite that result. On SIGTERM the process must exit within 1 s, even if a worker
+  thread is blocked (flush state, then `os._exit(0)`).
+
+### Service behaviour
+
+- The heartbeat (runtime.json write every 5 s) is independent of the manager `list` call.
+  A slow `list` never stops the heartbeat; the last known list is kept, with `manager.error`
+  set if it fails.
+- When the resolved catalogue source changes, the service fetches it immediately, without the
+  60 s forced-refresh limit.
+- installed.json records whose id is no longer in the manager's list are dropped (after a
+  successful list only).
+- IPC timeouts: `enable`/`restart`/`uninstall` 450 s (openHop may rebuild a venv: up to 420 s); `install`
+  as before.
+
+### Command ids (UI)
+
+`c-<ms>-<rand>` where `<ms>` comes from the **repeater's** clock:
+`round(rt.updated_at*1000 + (Date.now() - beatSeenAt))`. Settings → Save keeps an
+unprocessed `_cmd`. `sendCmd` doesn't overwrite a `_cmd` that isn't in
+`runtime.mailbox.processed` yet. It waits (polling) up to 15 s, then gives up with an error.
+"Update all" is page-side: one `update` command per plugin, sent after the previous job
+finishes.
