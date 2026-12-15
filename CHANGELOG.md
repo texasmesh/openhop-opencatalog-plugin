@@ -3,6 +3,13 @@
 Each release's section here is copied into its GitHub release notes, which
 openHop's update card shows before you update.
 
+## 1.0.1
+
+### Changed
+
+- **Settings** now ends with **Read this first**: openCatalog and the plugins it installs come with no warranty; openHop plugins aren't sandboxed, so check what you install; whoever controls a catalogue decides what your repeater installs. The same disclaimer as on openbot.party.
+- The page header says what openCatalog is for: installing and updating openHop plugins from a custom catalogue.
+
 ## 1.0.0
 
 The first release. Browse a GitHub-hosted plugin catalogue and install,
