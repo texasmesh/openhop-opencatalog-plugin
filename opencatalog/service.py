@@ -42,6 +42,7 @@ from .constants import (
     RUNTIME_HEARTBEAT_S,
     SELF_CHECK_INTERVAL_S,
     SELF_RELEASES_URL,
+    SELF_REPOSITORIES,
     SELF_REPOSITORY,
 )
 from .errors import CatalogueError, ManagerError, OpenCatalogError, ReleaseError, WheelError
@@ -640,7 +641,7 @@ class Service:
         """The release entry to update openCatalog to, or None: it must be strictly newer
         (PEP 440) than the running version and than openHop's installed one (S4)."""
         entry = self._self_entry
-        if entry is None or entry.repository != SELF_REPOSITORY:
+        if entry is None or entry.repository not in SELF_REPOSITORIES:
             return None
         if row_version is None:
             r = self._rows.get(PLUGIN_ID)
@@ -1046,10 +1047,10 @@ class Service:
 
     async def _cmd_update_self(self, cid: str) -> dict[str, Any]:
         """openCatalog updates from its own GitHub releases, never the catalogue (S1-S4):
-        SELF_REPOSITORY only, strictly newer than the running and the installed version,
+        SELF_REPOSITORIES only, strictly newer than the running and the installed version,
         then the usual pipeline ending in the restart hand-off."""
         entry = await self._self_lookup()
-        if entry.repository != SELF_REPOSITORY or entry.id != PLUGIN_ID:
+        if entry.repository not in SELF_REPOSITORIES or entry.id != PLUGIN_ID:
             raise OpenCatalogError("openCatalog's release has the wrong repository")
         rows = await self._list_installed()
         row = rows.get(PLUGIN_ID)

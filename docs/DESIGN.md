@@ -224,8 +224,10 @@ honor them.
   `plugins` that isn't a list rejects the whole catalogue.
 - C2: caps: name ≤ 64, description ≤ 2000, category ≤ 32, tags ≤ 16
   items of ≤ 32 chars, repository ≤ 100, URLs ≤ 500. An entry over a cap is dropped.
-- C3: the entry for openCatalog's own id must have `repository ==
-  zfouts/openhop-opencatalog-plugin`, else it is dropped.
+- C3: the entry for openCatalog's own id must have its `repository` in
+  `SELF_REPOSITORIES` (exact match), else it is dropped. Since 1.2.1 that is
+  `zfouts/openhop-opencatalog-plugin` or `texasmesh/openhop-opencatalog-plugin`: the repos
+  are moving to github.com/texasmesh, and `zfouts/` will be retired in a later release.
 
 **Wheel handling**
 - W1: download into a fresh `tempfile.mkdtemp()` dir (0700) under
@@ -383,9 +385,11 @@ GitHub releases. Managed plugins keep updating from the version the catalogue pi
   usable only when `draft` and `prerelease` are both JSON `false`, its tag is not `edge`,
   the tag (minus a leading `v`) is a PEP 440 version with no pre/dev/local part, it has
   exactly one asset named `openhop_opencatalog_plugin-*.whl` and exactly one asset named
-  `<that wheel>.sha256`, the wheel URL passes `validate_wheel_url(SELF_REPOSITORY, version,
-  url)` with the release's own tag and asset name, and the `.sha256` URL is the wheel URL
-  plus `.sha256`. The newest usable release by PEP 440 order wins; others are skipped
+  `<that wheel>.sha256`, the wheel URL passes `validate_wheel_url(repo, version, url)` for
+  one of `SELF_REPOSITORIES` (1.2.1: once the repo is transferred, GitHub redirects the
+  release list, still asked of `SELF_REPOSITORY`, and names its assets under `texasmesh/`)
+  with the release's own tag and asset name, and the `.sha256` URL is the wheel URL plus
+  `.sha256`. The newest usable release by PEP 440 order wins; others are skipped
   silently. A body that isn't a JSON array is an error.
 - S2: network: the release list's origin must be exactly `https://api.github.com`
   (no port, no userinfo); redirects only to the same origin; 2 MiB cap
@@ -408,8 +412,8 @@ GitHub releases. Managed plugins keep updating from the version the catalogue pi
 - S4: install only when the release is strictly newer (PEP 440) than both the running
   `__version__` and the version openHop's manager reports for our id; uncomparable versions
   are refused. The release becomes a `CatalogueEntry` (id `opencatalog`, name "openCatalog",
-  repository `SELF_REPOSITORY`) and goes through the unchanged pipeline: N2/W1 download and
-  sha256, W2 wheel checks (manifest `id`/`version` must equal the release's), W3 re-hash,
+  repository: the one of `SELF_REPOSITORIES` its wheel URL is under) and goes through the
+  unchanged pipeline: N2/W1 download and sha256, W2 wheel checks (manifest `id`/`version` must equal the release's), W3 re-hash,
   install, W4 status, provenance (installed.json `catalogue_url` is the release-list URL),
   then the restart hand-off.
 - S6: a GitHub failure or junk answer is recorded as `self.error` in runtime.json (O1: a

@@ -35,7 +35,7 @@ from .constants import (
     REF_RE,
     RELEASE_TAG_RE,
     REPO_RE,
-    SELF_REPOSITORY,
+    SELF_REPOSITORIES,
     SHA256_RE,
     SOURCE_REVISION_RE,
     SUPPORTED_SCHEMA,
@@ -209,8 +209,8 @@ def _parse_entry(item: dict, plugin_id: str) -> CatalogueEntry:
     repository = _string(item, "repository", required=True, cap=MAX_REPOSITORY)
     if not REPO_RE.fullmatch(repository) or set(repository.split("/")) & {".", ".."}:
         raise _Drop("repository must be owner/repo")
-    if plugin_id == PLUGIN_ID and repository != SELF_REPOSITORY:
-        raise _Drop(f"{PLUGIN_ID} must come from {SELF_REPOSITORY}")
+    if plugin_id == PLUGIN_ID and repository not in SELF_REPOSITORIES:
+        raise _Drop(f"{PLUGIN_ID} must come from {' or '.join(SELF_REPOSITORIES)}")
     category = _string(item, "category", required=False, cap=MAX_CATEGORY)
     logo = _https_url(item, "logo")
     homepage = _https_url(item, "homepage")

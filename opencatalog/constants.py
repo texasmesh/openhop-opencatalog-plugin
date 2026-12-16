@@ -3,7 +3,18 @@
 import re
 
 PLUGIN_ID = "opencatalog"  # must equal openhop-plugin.json "id"
-SELF_REPOSITORY = "zfouts/openhop-opencatalog-plugin"  # security req C3
+# openCatalog's own repository (security reqs C3, S1). The repos are moving from
+# github.com/zfouts to github.com/texasmesh, so both names are accepted for the catalogue's
+# opencatalog entry and for self-update wheels; zfouts/ will be retired in a later release.
+# Compared exactly, as before: GitHub names are case-insensitive, but the catalogue and
+# GitHub's asset URLs spell these in lowercase.
+SELF_REPOSITORIES: tuple[str, ...] = (
+    "zfouts/openhop-opencatalog-plugin",
+    "texasmesh/openhop-opencatalog-plugin",
+)
+# The canonical name: the release-list URL and the page. The texasmesh repo does not exist
+# until the transfer; after it GitHub redirects this name's API URL (same origin, S2).
+SELF_REPOSITORY = SELF_REPOSITORIES[0]
 DEFAULT_CATALOGUE_URL = "https://raw.githubusercontent.com/zfouts/opencatalog/main/catalogue.json"
 USER_AGENT = "openhop-opencatalog"
 

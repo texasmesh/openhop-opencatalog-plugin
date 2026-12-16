@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1
+
+### Changed
+
+- openCatalog accepts its own catalogue entry, and its own updates, from [github.com/texasmesh](https://github.com/texasmesh) as well as github.com/zfouts: the repos are moving. Nothing else changes.
+
 ## 1.2.0
 
 ### Added
