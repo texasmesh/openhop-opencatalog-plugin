@@ -41,9 +41,8 @@ and offers **Manage with openCatalog**:
 ## Step 4. Update plugins, and openCatalog
 
 **Installed** lists every plugin on the repeater. When the catalogue has a
-newer version of one, it shows **Update to <version>**. Press it. A running
-plugin is restarted. A version that isn't newer than the installed one is
-refused.
+newer version of one, it shows **Update to** and the new version number. Press it. A running
+plugin is restarted. A version that isn't newer than the installed one is refused.
 
 openCatalog is in that list too, but it updates from its own
 [GitHub releases](https://github.com/zfouts/openhop-opencatalog-plugin/releases),

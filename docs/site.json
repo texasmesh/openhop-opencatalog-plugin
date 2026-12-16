@@ -1,0 +1,7 @@
+{
+  "pages": [
+    { "file": "USING.md", "title": "Guide", "slug": "guide" },
+    { "file": "SETUP.md", "title": "Install and set up", "slug": "setup" },
+    { "file": "ATTRIBUTION.md", "title": "Licenses and data", "slug": "attribution" }
+  ]
+}

@@ -12,6 +12,13 @@
 
 - openCatalog never downgrades itself: it installs a release only when it is newer than the version running.
 
+## 1.1.2
+
+Docs only; the plugin itself is unchanged.
+
+- The user guide moved from the README to `docs/USING.md`. `docs/site.json` publishes it, with the licenses and data page, as this plugin's wiki on [openbot.party](https://openbot.party/plugins/opencatalog/), pinned to this release.
+- CI checks `docs/site.json` and the pages it lists (`scripts/check_site_docs.py`).
+
 ## 1.1.1
 
 ### Fixed
