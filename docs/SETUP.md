@@ -41,7 +41,7 @@ and offers **Manage with openCatalog**:
 ## Step 4. Update plugins, and openCatalog
 
 **Installed** lists every plugin on the repeater. When the catalogue has a
-newer version of one, it shows **Update to <version>**. Press it. A running
+newer version of one, it shows **Update to** and the new version number. Press it. A running
 plugin is restarted. Updates only happen when you press the button, and a
 version that isn't newer than the installed one is refused.
 

@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "opencatalog",
   "name": "openCatalog",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Browse a GitHub-hosted plugin catalogue and install, update, enable or remove plugins from one page.",
   "runtime": {
     "type": "python",
