@@ -20,3 +20,7 @@ class WheelError(OpenCatalogError):
 
 class ManagerError(OpenCatalogError):
     """openHop's plugin manager is unreachable or answered with an error."""
+
+
+class ReleaseError(OpenCatalogError):
+    """openCatalog's own GitHub releases could not be read or have no usable release."""

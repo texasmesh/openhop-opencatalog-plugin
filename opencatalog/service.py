@@ -18,15 +18,19 @@ from typing import Any, Callable, Optional
 
 from packaging.version import InvalidVersion, Version
 
-from . import __version__, catalogue, net, wheel
+from . import __version__, catalogue, net, selfupdate, wheel
 from .catalogue import CatalogueClient
 from .constants import (
+    AUTO_LIST_RETRY_S,
+    AUTO_RETRY_STEPS_S,
+    AUTO_SELF_DELAY_S,
     BACKOFF_START_S,
     CACHE_TTL_S,
     CMD_ID_RE,
     CMD_MAX_AGE_S,
     CMD_MAX_FUTURE_S,
     CONFIG_POLL_S,
+    HANDOFF_WAIT_S,
     ID_RE,
     MAILBOX_PROCESSED_KEPT,
     MAILBOX_RESULTS_KEPT,
@@ -36,9 +40,11 @@ from .constants import (
     REFRESH_HOURS_MAX,
     REFRESH_HOURS_MIN,
     RUNTIME_HEARTBEAT_S,
+    SELF_CHECK_INTERVAL_S,
+    SELF_RELEASES_URL,
     SELF_REPOSITORY,
 )
-from .errors import CatalogueError, ManagerError, OpenCatalogError, WheelError
+from .errors import CatalogueError, ManagerError, OpenCatalogError, ReleaseError, WheelError
 from .manager import PluginManager, manager_socket
 
 logger = logging.getLogger(__name__)
@@ -49,10 +55,15 @@ MAX_PLUGIN_ID_LEN = 128
 MAX_ERROR_LEN = 300
 JOB_ACTIONS = ("install", "update")
 HASH_CHUNK = 1024 * 1024
+AUTO_PREFIX = "auto-"   # job ids of automatic updates (never a valid _cmd id, M2)
+TOGGLES = ("auto_update_self", "auto_update_plugins")   # config.json, strict bools, off
+# config.json: the resolved catalogue URL auto_update_plugins was turned on for (S5)
+PLUGINS_SOURCE_KEY = "auto_update_plugins_source"
 
 # M1: the args each action accepts, as key -> (type, required). Anything else is an error.
 _ARGS: dict[str, dict[str, tuple[type, bool]]] = {
     "refresh": {},
+    "check_update": {},
     "install": {"plugin_id": (str, True), "replace": (bool, False)},
     "update": {"plugin_id": (str, True)},
     "enable": {"plugin_id": (str, True)},
@@ -97,6 +108,12 @@ def _older_than_installed(candidate: str, installed: str) -> bool:
         return Version(candidate) < Version(installed)
     except InvalidVersion:
         return candidate.strip() != installed.strip()
+
+
+def _stable(version: str) -> bool:
+    """No pre-release, dev-release or local part; raises InvalidVersion."""
+    v = Version(version)
+    return not v.is_prerelease and v.local is None
 
 
 def _version_of(row: dict[str, Any]) -> str:
@@ -161,6 +178,7 @@ class Service:
         manager: Optional[PluginManager] = None,
         client_factory: Optional[Callable[[str], CatalogueClient]] = None,
         clock: Callable[[], float] = time.time,  # time.time; injectable for tests
+        self_check: Optional[Callable[[str], selfupdate.SelfCheck]] = None,
     ):
         self.data_dir = Path(data_dir)
         self._config_path = self.data_dir / "config.json"
@@ -173,6 +191,7 @@ class Service:
         self._client_factory = client_factory or (
             lambda url: CatalogueClient(url, cache_ttl=CACHE_TTL_S))
         self._clock = clock
+        self._self_check = self_check or selfupdate.check
         self._stopping = asyncio.Event()
         self._tasks: set[asyncio.Task] = set()
         self._named: dict[str, asyncio.Task] = {}
@@ -192,6 +211,31 @@ class Service:
         self._backoff: Optional[float] = None
         self._last_ok: Optional[float] = None
         self._last_forced: Optional[float] = None
+
+        # openCatalog's own GitHub releases (S1-S6)
+        self._self_latest: Optional[str] = None    # newest usable release, from the last check
+        self._self_entry = None                     # its entry, when newer than the running one
+        self._self_checked_at: Optional[float] = None
+        self._self_released_at: Optional[float] = None   # of _self_latest (S7)
+        self._self_error: Optional[str] = None
+        self._self_next = 0.0                       # clock() time of the next scheduled check
+        self._self_backoff: Optional[float] = None
+        self._self_last_attempt: Optional[float] = None   # any check, for the 60 s spacing
+        self._self_lock = asyncio.Lock()
+
+        # automatic updates (S5): config toggles (auto_plugins is the effective value: on and
+        # bound to the current catalogue source), a pending run, its next retry time, and
+        # failed (id, version) -> (failures, time of the last)
+        self._auto_self = False
+        self._auto_plugins = False
+        self._auto_plugins_paused = False
+        self._auto_plugins_paused_why: Optional[str] = None   # "unbound" | "source_changed"
+        self._auto_pending = False
+        self._auto_retry_at: Optional[float] = None
+        self._auto_failed: dict[tuple[str, str], tuple[int, float]] = {}
+        self._cmds_running = 0   # enable/disable/uninstall in flight (the hand-off waits)
+        self._auto_seq = 0
+        self._bad_toggles: dict[str, str] = {}
 
         # manager
         self._rows: dict[str, dict[str, Any]] = {}
@@ -219,6 +263,8 @@ class Service:
         self._results: dict[str, dict[str, Any]] = {}
         self._load_mailbox()
         self._processed_set = set(self._processed)
+        self._selfupdate_path = self.data_dir / "selfupdate.json"
+        self._last_update = self._load_last_update()
 
         self._apply_config(self._read_config())
 
@@ -309,6 +355,16 @@ class Service:
         if self._refresh_due():
             # Per source: a fetch of a new source never waits behind one of the old source.
             self._spawn(self._refresh_if_due(), name=f"refresh-{self._source_gen}")
+        if self._self_due():
+            self._spawn(self._self_check_if_due(), name="selfcheck")
+        if self._auto_retry_at is not None and self._clock() >= self._auto_retry_at:
+            self._auto_retry_at = None
+            self._auto_pending = True
+        if self._auto_pending and not self._job_busy and not self._stopping.is_set():
+            if self._auto_self or self._auto_plugins:
+                self._spawn(self._auto_update(), name="auto")
+            else:
+                self._auto_pending = False
 
     async def _refresh_list(self) -> None:
         """The background list: rows, stale installed.json records, stored-wheel hashes
@@ -360,6 +416,31 @@ class Service:
         elif (src.source, src.kind) != (self._source, self._kind):
             self._source, self._kind = src.source, src.kind
             self._write_runtime()
+        auto_self, want_plugins = (self._toggle(cfg, key) for key in TOGGLES)
+        # S5: plugin updates were allowed for one catalogue source; another one pauses them.
+        bound = cfg.get(PLUGINS_SOURCE_KEY)
+        auto_plugins = (want_plugins and self._url is not None and isinstance(bound, str)
+                        and bound == self._url)
+        paused = want_plugins and not auto_plugins
+        # "unbound": on in config.json with no source (saved before 1.2.0's binding, or
+        # edited by hand); "source_changed": bound to another catalogue than today's.
+        why = None if not paused else (
+            "source_changed" if isinstance(bound, str) and bound else "unbound")
+        if (paused, why) != (self._auto_plugins_paused, self._auto_plugins_paused_why):
+            self._auto_plugins_paused, self._auto_plugins_paused_why = paused, why
+            if why == "source_changed":
+                logger.warning("automatic plugin updates paused: the catalogue source is not "
+                               "the one they were turned on for; turn them on again to allow "
+                               "updates from %s", _short(self._source, 200))
+            elif why == "unbound":
+                logger.warning("automatic plugin updates paused until they are turned on "
+                               "again on openCatalog's page")
+        if (auto_self and not self._auto_self) or (auto_plugins and not self._auto_plugins):
+            self._auto_pending = True   # just switched on: act on what is already known
+        if (auto_self, auto_plugins) != (self._auto_self, self._auto_plugins):
+            self._auto_self, self._auto_plugins = auto_self, auto_plugins
+            logger.info("automatic updates: openCatalog %s, managed plugins %s",
+                        "on" if auto_self else "off", "on" if auto_plugins else "off")
         hours = _clamp_hours(cfg.get("refresh_hours", DEFAULT_REFRESH_HOURS))
         if hours != self._refresh_hours:
             self._refresh_hours = hours
@@ -368,6 +449,19 @@ class Service:
                 self._backoff = min(self._backoff, interval)
             elif self._last_ok is not None:
                 self._next_refresh = self._last_ok + interval
+
+    def _toggle(self, cfg: dict[str, Any], key: str) -> bool:
+        """An auto-update toggle: a real JSON bool; missing or anything else is off."""
+        value = cfg.get(key, False)
+        if type(value) is bool:
+            self._bad_toggles.pop(key, None)
+            return value
+        sig = _short(repr(value), 40)
+        if self._bad_toggles.get(key) != sig:
+            self._bad_toggles[key] = sig
+            logger.warning("config %s must be true or false, not %s; treating it as off",
+                           key, sig)
+        return False
 
     def _set_source(self, url: Optional[str], source: Optional[str], kind: Optional[str],
                     problem: Optional[str]) -> None:
@@ -437,6 +531,7 @@ class Service:
         self._backoff = None
         self._last_ok = now
         self._next_refresh = now + self._interval()
+        self._auto_pending = True
 
     async def _cmd_refresh(self) -> dict[str, Any]:
         client = self._client
@@ -478,6 +573,260 @@ class Service:
         if entry is None:
             raise OpenCatalogError(f"{plugin_id} is not in the catalogue")
         return client, entry
+
+    # ------------------------------------------------------ own releases (S*) ----
+
+    def _self_spaced(self) -> bool:
+        """S2: at most one GitHub release check per MIN_FORCED_REFRESH_S, whoever asks."""
+        last = self._self_last_attempt
+        return last is None or not 0 <= self._clock() - last < MIN_FORCED_REFRESH_S
+
+    def _self_due(self) -> bool:
+        return self._clock() >= self._self_next and self._self_spaced()
+
+    async def _self_check_if_due(self) -> None:
+        """Scheduled check of openCatalog's GitHub releases: every SELF_CHECK_INTERVAL_S;
+        failures back off from BACKOFF_START_S, doubling, capped at the interval."""
+        if not self._self_due():
+            return
+        with contextlib.suppress(OpenCatalogError):
+            # Re-judged under the lock: a check that ran meanwhile makes this one moot.
+            await self._run_self_check(self._self_due)   # a failure is recorded in self.error
+        self._write_runtime()
+
+    async def _run_self_check(self, allowed: Callable[[], bool]) -> bool:
+        """Check now, if ``allowed()`` still holds once the lock is held (so concurrent
+        callers never both ask GitHub), and schedule the next one. Returns whether a check
+        ran. Raises OpenCatalogError after recording it (S6: GitHub being down or answering
+        junk is an error, never a crash)."""
+        async with self._self_lock:
+            if not allowed():
+                return False
+            self._self_last_attempt = self._clock()
+            try:
+                result = await asyncio.to_thread(self._self_check, __version__)
+                if not isinstance(result, selfupdate.SelfCheck):
+                    raise ReleaseError("internal error")
+            except Exception as exc:
+                text = self._error_text(exc)
+                self._self_error = text
+                self._self_backoff = (BACKOFF_START_S if self._self_backoff is None
+                                      else min(self._self_backoff * 2, SELF_CHECK_INTERVAL_S))
+                self._self_next = self._clock() + self._self_backoff
+                logger.warning("openCatalog release check failed (retry in %ds): %s",
+                               self._self_backoff, text)
+                raise ReleaseError(text) from None
+            now = self._clock()
+            found = result.latest != self._self_latest or self._self_checked_at is None
+            self._self_latest, self._self_entry = result.latest, result.entry
+            released = result.released_at
+            self._self_released_at = (float(released) if isinstance(released, (int, float))
+                                      and not isinstance(released, bool) else None)
+            self._self_checked_at = now
+            self._self_error = None
+            self._self_backoff = None
+            self._self_next = now + SELF_CHECK_INTERVAL_S
+            self._auto_pending = True
+            if found:
+                if result.entry is not None:
+                    logger.info("openCatalog %s is available on GitHub (running %s)",
+                                result.entry.version, __version__)
+                else:
+                    logger.info("openCatalog %s is up to date (newest release: %s)",
+                                __version__, result.latest or "none")
+            return True
+
+    def _self_target(self, row_version: Optional[str] = None):
+        """The release entry to update openCatalog to, or None: it must be strictly newer
+        (PEP 440) than the running version and than openHop's installed one (S4)."""
+        entry = self._self_entry
+        if entry is None or entry.repository != SELF_REPOSITORY:
+            return None
+        if row_version is None:
+            r = self._rows.get(PLUGIN_ID)
+            row_version = _version_of(r) if r is not None else ""
+        for have in (__version__, row_version):
+            if not have:
+                continue
+            try:
+                if not _newer(entry.version, have):
+                    return None
+            except InvalidVersion:
+                return None
+        return entry
+
+    def _self_auto_at(self) -> Optional[float]:
+        """S7: when the waiting release may install automatically (24 h after GitHub says it
+        was published, by this repeater's clock), or None: no newer release, or no usable
+        published_at (then only a manual update installs it)."""
+        if self._self_target() is None or self._self_released_at is None:
+            return None
+        return self._self_released_at + AUTO_SELF_DELAY_S
+
+    def _self_summary(self) -> dict[str, Any]:
+        return {"version": __version__, "latest": self._self_latest,
+                "update_available": self._self_target() is not None}
+
+    async def _cmd_check_update(self) -> dict[str, Any]:
+        """Forced check, at most once per MIN_FORCED_REFRESH_S counting every check
+        (scheduled, forced or before an update); sooner returns the last answer (S2)."""
+        await self._run_self_check(self._self_spaced)
+        return self._self_summary()
+
+    def _self_recheck_allowed(self) -> bool:
+        """Before an update: the last good answer is older than the cache TTL, the shared
+        60 s spacing allows a request, and a failure backoff isn't running (S2)."""
+        checked = self._self_checked_at
+        stale = checked is None or not 0 <= self._clock() - checked < CACHE_TTL_S
+        backing_off = self._self_backoff is not None and self._clock() < self._self_next
+        return stale and not backing_off and self._self_spaced()
+
+    async def _self_lookup(self):
+        """The newer release to install: re-checked when allowed (above), else, or if that
+        fails, the last good answer, like _lookup for the catalogue."""
+        try:
+            await self._run_self_check(self._self_recheck_allowed)
+        except OpenCatalogError:
+            if self._self_checked_at is None:
+                raise
+            logger.warning("release re-check failed, using the last answer")
+        if self._self_checked_at is None:
+            raise ReleaseError(self._self_error or "openCatalog's releases have not been "
+                               "checked yet; try again in a minute")
+        entry = self._self_entry
+        if entry is None:
+            raise OpenCatalogError("no newer openCatalog release on GitHub"
+                                   + (f" (newest: {_short(self._self_latest)})"
+                                      if self._self_latest else ""))
+        return entry
+
+    # ---------------------------------------------------------- auto-update ----
+
+    def _auto_due_at(self, key: tuple[str, str]) -> Optional[float]:
+        """When a failed (plugin id, version) may be tried again (S5), or None."""
+        failed = self._auto_failed.get(key)
+        if failed is None:
+            return None
+        count, at = failed
+        return at + AUTO_RETRY_STEPS_S[min(count, len(AUTO_RETRY_STEPS_S)) - 1]
+
+    def _schedule_auto_retry(self, extra: Optional[float] = None) -> None:
+        """_poll sets _auto_pending at the earliest retry due time (or ``extra``). A retry
+        that is already due but could not be tried in this run (no plugin list, no cached
+        catalogue, the plugin briefly missing) waits AUTO_LIST_RETRY_S, never less, so a
+        run can't repeat on every poll."""
+        floor = self._clock() + AUTO_LIST_RETRY_S
+        times = [max(t, floor) for t in (self._auto_due_at(k) for k in self._auto_failed)
+                 if t is not None]
+        if extra is not None:
+            times.append(max(extra, floor))
+        auto_at = self._self_auto_at() if self._auto_self else None
+        if auto_at is not None and auto_at > self._clock():
+            times.append(auto_at)   # the waiting openCatalog release comes of age then
+        self._auto_retry_at = min(times) if times else None
+
+    async def _auto_update(self) -> None:
+        """One automatic run (S5), after a successful catalogue fetch or release check, a
+        toggle switched on, or a retry coming due: managed plugins first, then openCatalog
+        itself (its restart ends the run). Each update is an ordinary job (M5 lock,
+        runtime.job). A user job in the way postpones the rest to the next poll."""
+        self._auto_pending = False
+        list_retry = None
+        if self._auto_plugins:
+            try:
+                rows = await self._list_installed()
+            except Exception:
+                logger.warning("automatic plugin updates skipped: the plugin list is not "
+                               "available; trying again in %ds", AUTO_LIST_RETRY_S)
+                rows, list_retry = None, self._clock() + AUTO_LIST_RETRY_S
+            client = self._client
+            cat = client.cached if client is not None else None
+            if rows is not None:
+                # Plugins no longer managed: their failed versions will never be retried.
+                self._forget_failures(lambda pid, _v: pid != PLUGIN_ID
+                                      and pid not in self._installed)
+            for pid in sorted(self._installed) if rows is not None else ():
+                if not self._auto_plugins or self._stopping.is_set():
+                    break
+                record = self._installed.get(pid)
+                row = rows.get(pid)
+                if pid == PLUGIN_ID or record is None or row is None or cat is None:
+                    continue   # not evaluated: any failure record is kept as it is
+                e = cat.get(pid)
+                offered = self._auto_offer(e, record, row) if e is not None else None
+                # Evaluated: a failed version the catalogue no longer offers is dropped.
+                self._forget_failures(lambda p, v, pid=pid, offered=offered:
+                                      p == pid and v != offered)
+                if offered is None:
+                    continue
+                if not await self._auto_job(pid, offered, getattr(e, "name", "")):
+                    break
+        if (self._auto_self and not self._stopping.is_set() and not self._auto_pending
+                and self._self_checked_at is not None):
+            target = self._self_target()
+            self._forget_failures(lambda p, v: p == PLUGIN_ID
+                                  and (target is None or v != target.version))
+            auto_at = self._self_auto_at()
+            if target is not None and auto_at is not None and self._clock() >= auto_at:
+                await self._auto_job(PLUGIN_ID, target.version, "openCatalog")
+        self._schedule_auto_retry(list_retry)
+
+    @staticmethod
+    def _auto_offer(e, record: dict[str, Any], row: dict[str, Any]) -> Optional[str]:
+        """The version to update a managed plugin to automatically, or None (S5)."""
+        if e.repository != record.get("repository"):
+            return None   # _cmd_update refuses it too; not worth a failed job
+        current = _version_of(row)
+        try:
+            if not _newer(e.version, current):
+                return None
+            if not _stable(e.version) and _stable(current):
+                return None   # no pre/dev/local release unless already on one
+        except InvalidVersion:
+            return None
+        return e.version
+
+    def _forget_failures(self, drop: Callable[[str, str], bool]) -> None:
+        for key in [k for k in self._auto_failed if drop(*k)]:
+            del self._auto_failed[key]
+
+    async def _auto_job(self, plugin_id: str, version: str, name: str = "") -> bool:
+        """Update one plugin automatically. False when the run must stop here (a job is
+        running: the run is retried on a later poll)."""
+        due = self._auto_due_at((plugin_id, version))
+        if due is not None and self._clock() < due:
+            return True
+        if self._job_busy or self._stopping.is_set():
+            self._auto_pending = True
+            return False
+        self._auto_seq += 1
+        cid = f"{AUTO_PREFIX}{int(self._clock() * 1000)}-{self._auto_seq}"
+        # Shown at once: the lookup and list before the pipeline's own job can take a while.
+        placeholder = {"id": cid, "action": "update", "plugin_id": plugin_id,
+                       "plugin_name": name or plugin_id, "stage": "starting",
+                       "stages": ["done"], "failed_stage": None, "started_at": self._clock(),
+                       "error": None, "auto": True}
+        self._job = placeholder
+        self._write_runtime()
+        logger.info("automatic update: %s to %s", plugin_id, _short(version))
+        try:
+            result = await self._execute(cid, "update", {"plugin_id": plugin_id})
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            if self._job is placeholder and placeholder["stage"] == "starting":
+                self._fail(placeholder, exc)   # failed before the pipeline started
+            count = self._auto_failed.get((plugin_id, version), (0, 0.0))[0] + 1
+            self._auto_failed[(plugin_id, version)] = (count, self._clock())
+            wait = AUTO_RETRY_STEPS_S[min(count, len(AUTO_RETRY_STEPS_S)) - 1]
+            logger.warning("automatic update of %s to %s failed (attempt %d, next try in "
+                           "%d h): %s", plugin_id, _short(version), count, wait // 3600,
+                           self._error_text(exc))
+            return True
+        self._auto_failed.pop((plugin_id, version), None)
+        logger.info("automatic update: %s updated from %s to %s", plugin_id,
+                    _short(result.get("from")), _short(result.get("to")))
+        return True
 
     # -------------------------------------------------------------- manager ----
 
@@ -567,12 +916,15 @@ class Service:
     async def _execute(self, cid: str, action: str, args: dict[str, Any]) -> dict[str, Any]:
         if action == "refresh":
             return await self._cmd_refresh()
+        if action == "check_update":
+            return await self._cmd_check_update()
         plugin_id = args["plugin_id"]
         if action in JOB_ACTIONS:
             # M5: check-and-set with no await in between, so it's atomic on the loop.
             if self._job_busy:
                 raise OpenCatalogError("another install or update is running")
             self._job_busy, self._job_plugin = True, plugin_id
+            self._write_runtime()   # job_busy: the page locks its buttons at once
             try:
                 if action == "install":
                     return await self._cmd_install(cid, plugin_id, args["replace"])
@@ -581,6 +933,15 @@ class Service:
                 self._job_busy, self._job_plugin = False, None
                 if not self._stopping.is_set():
                     await self._refresh_installed()
+                self._write_runtime()
+        self._cmds_running += 1
+        try:
+            return await self._run_plugin_cmd(action, plugin_id, args)
+        finally:
+            self._cmds_running -= 1
+
+    async def _run_plugin_cmd(self, action: str, plugin_id: str,
+                              args: dict[str, Any]) -> dict[str, Any]:
         if self._job_busy and self._job_plugin == plugin_id:
             raise OpenCatalogError(f"a job is running for {plugin_id}")
         if plugin_id == PLUGIN_ID and action in ("disable", "uninstall"):
@@ -653,10 +1014,9 @@ class Service:
         return {"plugin_id": entry.id, "version": entry.version, "adopted": True}
 
     async def _cmd_update(self, cid: str, plugin_id: str) -> dict[str, Any]:
+        if plugin_id == PLUGIN_ID:
+            return await self._cmd_update_self(cid)
         record = self._installed.get(plugin_id)
-        if record is None and plugin_id == PLUGIN_ID:
-            # openCatalog is always managed: first installed by upload, its source pinned (C3).
-            record = {"repository": SELF_REPOSITORY}
         if record is None:
             raise OpenCatalogError(f"{plugin_id} is not managed by openCatalog")
         client, entry = await self._lookup(plugin_id)
@@ -664,8 +1024,6 @@ class Service:
             raise OpenCatalogError(
                 f"{plugin_id}: the catalogue repository differs from the one it was "
                 "installed from")
-        if plugin_id == PLUGIN_ID and entry.repository != SELF_REPOSITORY:
-            raise OpenCatalogError("catalogue entry for openCatalog has the wrong repository")
         rows = await self._list_installed()
         row = rows.get(plugin_id)
         if row is None:
@@ -681,12 +1039,37 @@ class Service:
             raise OpenCatalogError(
                 f"{plugin_id}: catalogue version {_short(entry.version)} is not newer than "
                 f"installed {_short(current)}")
-        if plugin_id == PLUGIN_ID:
-            then = "restart"   # we are running, so enabled; the restart is the hand-off
-        else:
-            then = "restart" if row.get("enabled") else None
+        then = "restart" if row.get("enabled") else None
         result = {"plugin_id": plugin_id, "from": current, "to": entry.version}
         await self._pipeline(cid, "update", entry, client.url, result, then=then, row=row)
+        return result
+
+    async def _cmd_update_self(self, cid: str) -> dict[str, Any]:
+        """openCatalog updates from its own GitHub releases, never the catalogue (S1-S4):
+        SELF_REPOSITORY only, strictly newer than the running and the installed version,
+        then the usual pipeline ending in the restart hand-off."""
+        entry = await self._self_lookup()
+        if entry.repository != SELF_REPOSITORY or entry.id != PLUGIN_ID:
+            raise OpenCatalogError("openCatalog's release has the wrong repository")
+        rows = await self._list_installed()
+        row = rows.get(PLUGIN_ID)
+        if row is None:
+            raise OpenCatalogError(f"{PLUGIN_ID} is not installed")
+        for have in (__version__, _version_of(row)):
+            try:
+                newer = _newer(entry.version, have)
+            except InvalidVersion:
+                raise OpenCatalogError(
+                    f"{PLUGIN_ID}: cannot compare versions {_short(have)} and "
+                    f"{_short(entry.version)}") from None
+            if not newer:
+                raise OpenCatalogError(
+                    f"{PLUGIN_ID}: release {_short(entry.version)} is not newer than "
+                    f"installed {_short(have)}")
+        result = {"plugin_id": PLUGIN_ID, "from": __version__, "to": entry.version}
+        # We are running, so enabled; the restart is the hand-off.
+        await self._pipeline(cid, "update", entry, SELF_RELEASES_URL, result, then="restart",
+                             row=row)
         return result
 
     def _new_job(self, cid: str, action: str, entry, row: Optional[dict[str, Any]],
@@ -696,7 +1079,8 @@ class Service:
         name = getattr(entry, "name", "") or (_known_name(row) if row else "") or entry.id
         return {"id": cid, "action": action, "plugin_id": entry.id, "plugin_name": name,
                 "stage": stage, "stages": list(stages or [stage]), "failed_stage": None,
-                "started_at": self._clock(), "error": None}
+                "started_at": self._clock(), "error": None,
+                "auto": cid.startswith(AUTO_PREFIX)}
 
     def _fail(self, job: dict[str, Any], exc: BaseException) -> str:
         text = "interrupted" if isinstance(exc, asyncio.CancelledError) else self._error_text(exc)
@@ -785,7 +1169,18 @@ class Service:
         """openHop's restart of our own id SIGTERMs this process before the call returns:
         persist the success (mailbox.json, runtime.json), then restart."""
         job["stage"] = "restarting"
-        self._record_result(cid, {"ok": True, "result": result})
+        auto = cid.startswith(AUTO_PREFIX)
+        if auto:
+            # Nobody asked for this restart: let enable/disable/uninstall commands that are
+            # already running finish first (bounded; openHop's own calls may take minutes).
+            self._write_runtime()
+            deadline = time.monotonic() + HANDOFF_WAIT_S
+            while self._cmds_running and time.monotonic() < deadline:
+                await asyncio.sleep(0.05)
+        else:   # an automatic job has no mailbox entry
+            self._record_result(cid, {"ok": True, "result": result})
+        self._save_last_update({"from": result.get("from"), "to": result.get("to"),
+                                "auto": auto, "at": self._clock()})
         self._write_runtime()
         self._handoff = cid
         try:
@@ -937,6 +1332,22 @@ class Service:
         self._wheel_sha.pop(entry.id, None)
         self._save_installed()
 
+    def _load_last_update(self) -> Optional[dict[str, Any]]:
+        """The last self-update (selfupdate.json), shown while it is the running version."""
+        data = self._load_json(self._selfupdate_path)
+        if (data is None or data.get("to") != __version__ or not isinstance(data.get("from"), str)
+                or type(data.get("auto")) is not bool
+                or not isinstance(data.get("at"), (int, float))):
+            return None
+        return {"from": _short(data["from"]), "to": __version__, "auto": data["auto"],
+                "at": float(data["at"])}
+
+    def _save_last_update(self, record: dict[str, Any]) -> None:
+        try:
+            atomic_write_json(self._selfupdate_path, record)
+        except (OSError, TypeError, ValueError) as exc:
+            logger.warning("selfupdate.json write failed: %s", type(exc).__name__)
+
     def _load_mailbox(self) -> None:
         data = self._load_json(self._mailbox_path) or {}
         processed = data.get("processed")
@@ -995,7 +1406,10 @@ class Service:
             version = str(r.get("version") or "")
             entry = cat.get(pid) if cat is not None else None
             update = False
-            if entry is not None:
+            if pid == PLUGIN_ID:
+                # openCatalog's own target is its newest GitHub release, not the catalogue.
+                update = self._self_target(version) is not None
+            elif entry is not None:
                 try:
                     update = _newer(entry.version, version)
                 except InvalidVersion:
@@ -1031,10 +1445,26 @@ class Service:
                 "warnings": list(cat.warnings) if cat is not None else [],
                 "plugins": [e.to_dict() for e in cat.plugins] if cat is not None else [],
             },
-            "self": {"id": PLUGIN_ID, "version": __version__},
+            "self": {
+                "id": PLUGIN_ID,
+                "version": __version__,
+                "repository": SELF_REPOSITORY,
+                "latest": self._self_latest,
+                "update_available": self._self_target() is not None,
+                "checked_at": self._self_checked_at,
+                "error": self._self_error,
+                "auto_update_self": self._auto_self,
+                "auto_update_plugins": self._auto_plugins,
+                "auto_update_plugins_paused": self._auto_plugins_paused,
+                "auto_update_plugins_paused_why": self._auto_plugins_paused_why,
+                "released_at": self._self_released_at,
+                "auto_install_at": self._self_auto_at() if self._auto_self else None,
+                "last_update": dict(self._last_update) if self._last_update else None,
+            },
             "installed": self._installed_rows(cat),
             "manager": {"reachable": self._manager_ok, "error": self._manager_error},
             "job": dict(self._job) if self._job is not None else None,
+            "job_busy": self._job_busy,
             "mailbox": {"processed": self._processed[-MAILBOX_RESULTS_KEPT:],
                         "results": json.loads(json.dumps(self._results))},
         }

@@ -117,6 +117,11 @@ input[aria-invalid="true"] { border-color: var(--fault); box-shadow: inset 3px 0
 .err:empty { display: none; }
 .check { display: flex; align-items: center; gap: var(--s3); font-weight: 400; font-size: var(--t2); color: var(--ink); min-height: var(--tap); margin: var(--s2) 0; }
 .check input { width: 20px; height: 20px; accent-color: var(--fault); }
+.check.toggle input { accent-color: var(--signal); flex: none; }
+.check.toggle { margin-bottom: 0; }
+.toggle-hint { padding-left: calc(20px + var(--s3)); margin-top: calc(-1 * var(--s2)); }
+fieldset.plain { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--s3); }
+fieldset.plain legend { padding: 0; margin-bottom: var(--s2); font-weight: 600; font-size: var(--t2); color: var(--ink); }
 .form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); }
 .adv summary { cursor: pointer; font-weight: 600; font-size: var(--t1); color: var(--ink-2); min-height: var(--tap); display: flex; align-items: center; }
 .adv .field { margin-top: var(--s1); }

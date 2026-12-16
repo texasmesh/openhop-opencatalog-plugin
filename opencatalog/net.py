@@ -17,9 +17,13 @@ from typing import Callable, Iterator, Optional
 from urllib.parse import urlsplit
 
 from .constants import (
+    GITHUB_API_ORIGIN,
     GITHUB_ASSET_HOST,
+    GITHUB_ORIGIN,
     JSON_DEADLINE_S,
     MAX_JSON_BYTES,
+    MAX_RELEASES_JSON_BYTES,
+    MAX_SHA_FILE_BYTES,
     MAX_WHEEL_BYTES,
     SHA256_RE,
     USER_AGENT,
@@ -447,6 +451,56 @@ def fetch_json_bytes(url: str, *, opener: Optional[Opener] = None) -> bytes:
         max_bytes=MAX_JSON_BYTES,
         deadline_s=JSON_DEADLINE_S,
         accept="application/json",
+        opener=opener,
+        sink=body.extend,
+    )
+    return bytes(body)
+
+
+def _require_origin(url: str, origin: str) -> None:
+    """https, and exactly ``origin`` (no userinfo, no port, no other host)."""
+    _require_https(url)
+    parts = _split(url)
+    if parts is None or f"{parts.scheme}://{parts.netloc}" != origin:
+        raise DownloadError(f"URL must be on {origin}")
+
+
+def fetch_github_api_json(url: str, *, opener: Optional[Opener] = None) -> bytes:
+    """GET a GitHub REST API URL (origin exactly https://api.github.com; S2) and return
+    the body.
+
+    Redirects only to the same origin. At most MAX_RELEASES_JSON_BYTES, within
+    JSON_DEADLINE_S overall. Raises DownloadError.
+    """
+    _require_origin(url, GITHUB_API_ORIGIN)
+    body = bytearray()
+    _stream(
+        url,
+        rule=_Rule(url, allow_asset_host=False),
+        max_bytes=MAX_RELEASES_JSON_BYTES,
+        deadline_s=JSON_DEADLINE_S,
+        accept="application/vnd.github+json",
+        opener=opener,
+        sink=body.extend,
+    )
+    return bytes(body)
+
+
+def fetch_release_text(url: str, *, opener: Optional[Opener] = None) -> bytes:
+    """GET a small GitHub release asset (a ``.sha256`` file; S3) and return the body.
+
+    The URL must be on https://github.com; redirects only to the same origin or
+    https://release-assets.githubusercontent.com, as for wheels (N2). At most
+    MAX_SHA_FILE_BYTES, within JSON_DEADLINE_S. Raises DownloadError.
+    """
+    _require_origin(url, GITHUB_ORIGIN)
+    body = bytearray()
+    _stream(
+        url,
+        rule=_Rule(url, allow_asset_host=True),
+        max_bytes=MAX_SHA_FILE_BYTES,
+        deadline_s=JSON_DEADLINE_S,
+        accept="application/octet-stream",
         opener=opener,
         sink=body.extend,
     )

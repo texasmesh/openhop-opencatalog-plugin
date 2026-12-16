@@ -14,9 +14,10 @@ It needs openHop Repeater 1.1.4 or newer.
 
 - **Browse:** search the catalogue by text or category, and install a plugin with one click
 - **Installed:** every plugin on the repeater, with its version, whether it is enabled, and an **Update** button when the catalogue has a newer version. You can also enable, disable or remove a plugin there.
-- **Settings:** the catalogue to read, and how often to refresh it. Point it at your own catalogue, or leave the default.
+- **Settings:** the catalogue to read, how often to refresh it, and automatic updates. Point it at your own catalogue, or leave the default.
 - **Pinned installs only:** a catalogue entry carries an exact version, wheel URL and SHA-256. openCatalog installs that file and nothing else, and refuses the install if the checksum or the wheel's own manifest doesn't match.
-- **Updates when you click:** nothing updates by itself in 1.0. It never downgrades.
+- **Updates itself from GitHub:** openCatalog checks its own [GitHub releases](https://github.com/zfouts/openhop-opencatalog-plugin/releases) every 6 hours and when you open the page, and installs a newer one when you press **Update now**, after checking it against the SHA-256 published with the release (this checks the download, not who made it).
+- **Updates when you click, or automatically if you want:** two switches in **Settings → Updates**, both off by default, update openCatalog and the plugins it manages on their own. It never downgrades, and never touches a plugin it doesn't manage.
 - **Takes over plugins you installed by hand:** **Manage with openCatalog** adopts a plugin in place when it is byte-for-byte the catalogue's release, with no reinstall and no restart. Otherwise it reinstalls it from the catalogue, keeping its settings and data, after you type its id to confirm.
 - **Looks like openHop:** follows the theme you picked in openHop (all ten), with openHop's fonts, panels and controls.
 
@@ -28,7 +29,7 @@ The default catalogue is [zfouts/opencatalog](https://github.com/zfouts/opencata
 2. On the repeater's **Plugins** page, choose **Install** and upload the wheel.
 3. Enable **openCatalog** and open its page.
 
-From then on, update openCatalog the same way as any other plugin: **Installed**, then **Update**. Step-by-step instructions are in [docs/SETUP.md](docs/SETUP.md).
+From then on, openCatalog updates from its own GitHub releases: **Installed**, then **Update**, or **Settings → Updates → Update now**. (Before 1.2.0 it updated from the catalogue; a 1.1.x install reaches 1.2.0 that way once.) Step-by-step instructions are in [docs/SETUP.md](docs/SETUP.md).
 
 openCatalog can't disable or remove itself. Use openHop's **Plugins** page for that.
 

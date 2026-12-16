@@ -4,9 +4,14 @@
 const POLL_MS = 2000, FAST_MS = 700, STALE_S = 20, NO_ANSWER_MS = 45000;
 const STAGES = ['downloading', 'verifying', 'removing', 'installing', 'enabling', 'restarting'];
 const CORE_STAGES = ['downloading', 'verifying', 'installing'];
-const STAGE_LABEL = { downloading: 'Downloading', verifying: 'Verifying', removing: 'Removing old version', installing: 'Installing', enabling: 'Enabling', restarting: 'Restarting', done: 'Done', failed: 'Failed' };
+const STAGE_LABEL = { downloading: 'Downloading', verifying: 'Verifying', removing: 'Removing old version', installing: 'Installing', enabling: 'Enabling', restarting: 'Restarting', starting: 'Starting', done: 'Done', failed: 'Failed' };
 const VIEWS = [['browse', 'Browse'], ['installed', 'Installed'], ['settings', 'Settings'], ['about', 'About']];
 const DEFAULT_REPO = 'zfouts/opencatalog', DEFAULT_REF = 'main';
+/* The catalogue URL a config resolves to, as the service resolves it (resolve_catalogue_source). */
+function resolvedSource(c) {
+  const t = (k, max) => str(c[k], max).trim();
+  return t('catalogue_url', 500) || 'https://raw.githubusercontent.com/' + (t('catalogue_repo', 100) || DEFAULT_REPO) + '/' + (t('catalogue_ref', 100) || DEFAULT_REF) + '/catalogue.json';
+}
 
 let rt = null;               // last runtime.json (object) or null
 let rtState = 'loading';     // loading | ok | empty | error
@@ -35,8 +40,12 @@ const entries = () => (Array.isArray(cat().plugins) ? cat().plugins.filter(isObj
 const installedList = () => (rt && Array.isArray(rt.installed) ? rt.installed.filter((p) => isObj(p) && ID_RE.test(str(p.id, 100))) : []);
 const sourceOf = () => str(cat().source, 500) || str(cat().url, 500);
 const selfId = () => (rt && isObj(rt.self) && str(rt.self.id, 100)) || PLUGIN_ID;
+/* openCatalog's own release state: it updates from its GitHub releases, not the catalogue. */
+const selfInfo = () => (rt && isObj(rt.self) ? rt.self : {});
 const jobOf = () => (rt && isObj(rt.job) ? rt.job : null);
 const jobRunning = () => { const j = jobOf(); return !!j && j.stage !== 'done' && j.stage !== 'failed'; };
+/* The service's job lock, which an automatic run also holds between and around its jobs. */
+const jobBusy = () => jobRunning() || (!!rt && rt.job_busy === true);
 const entryOf = (id) => entries().find((x) => str(x.id, 100) === id);
 const isUpdatable = (p) => p.managed === true && p.update_available === true;
 const byName = (a, b) => (str(a.name, 64) || str(a.id, 100)).localeCompare(str(b.name, 64) || str(b.id, 100));
@@ -56,13 +65,13 @@ function serviceStatus() {
   return { level: 'ok', pill: 'Running', title: '', msg: '' };
 }
 const serviceOk = () => serviceStatus().level === 'ok';
-const locked = () => jobRunning() || sending > 0 || pending.size > 0 || queueBusy() || !serviceOk();
+const locked = () => jobBusy() || sending > 0 || pending.size > 0 || queueBusy() || !serviceOk();
 function lockReason() {
   const s = serviceStatus();
   if (s.level === 'load') return 'Checking the openCatalog service…';
   if (s.level !== 'ok') return 'The openCatalog service is not available.';
   if (queueBusy()) return 'Updating all plugins.';
-  if (jobRunning()) return 'Another job is running.';
+  if (jobBusy()) return 'Another job is running.';
   if (sending > 0 || pending.size > 0) return 'Waiting for the previous action to finish.';
   return '';
 }
@@ -89,6 +98,7 @@ function describeResult(p, r) {
     case 'disable': return 'Disabled.';
     case 'uninstall': return 'Removed.';
     case 'refresh': return 'Catalogue refreshed' + (typeof x.plugins === 'number' ? ': ' + x.plugins + ' plugins.' : '.');
+    case 'check_update': return x.update_available === true ? 'openCatalog ' + str(x.latest, 40) + ' is available.' : 'openCatalog is up to date.';
     default: return 'Done.';
   }
 }
@@ -119,7 +129,8 @@ function collectResults() {
       pending.delete(id);
       finished.set(id, { ok: r.ok === true, error: str(r.error, 500) });
       if (r.ok === true) outcomes.set(p.plugin_id, { ok: true, text: describeResult(p, r) });
-      else if (!(job && job.id === id && job.stage === 'failed')) outcomes.set(p.plugin_id, { ok: false, text: str(r.error, 500) || 'The action failed.' }); // a failed job is shown once, in the job panel
+      // A failed job is shown once, in the job panel; a failed release check in the Updates card's banner.
+      else if (!(job && job.id === id && job.stage === 'failed') && p.action !== 'check_update') outcomes.set(p.plugin_id, { ok: false, text: str(r.error, 500) || 'The action failed.' });
     } else if (!(job && job.id === id) && Date.now() - p.at > NO_ANSWER_MS) {
       pending.delete(id);
       finished.set(id, { ok: false, error: 'No answer from the openCatalog service.' });
@@ -141,13 +152,13 @@ function pumpQueue() {
   const q = queue;
   if (!q || q.failed || q.sending) return;
   if (q.cur) {
-    if (pending.has(q.cur) || jobRunning()) return;
+    if (pending.has(q.cur) || jobBusy()) return;
     const r = finished.get(q.cur);
     if (!r) return;
     if (!r.ok) { q.failed = { name: nameOf(q.curPlugin) }; q.cur = ''; render(); return; }
     q.done++; q.cur = '';
   }
-  if (jobRunning()) return;
+  if (jobBusy()) return;
   if (!q.ids.length) { outcomes.set('update-all', { ok: true, text: 'Updated ' + q.done + (q.done === 1 ? ' plugin.' : ' plugins.') }); queue = null; render(); return; }
   const pid = q.ids.shift();
   q.curPlugin = pid; q.sending = true;
@@ -293,7 +304,8 @@ const spill = (cls, text) => h('span', { class: 'spill ' + cls, text });
 function statusPills(s) {
   return [s.word ? spill(s.pill, s.word) : null, s.upd ? h('span', { class: 'spill upd' }, 'Update', h('span', { class: 'vh', text: ' available' })) : null];
 }
-const targetOf = (p, e) => str(p.catalogue_version, 40) || (e ? str(e.version, 40) : '');
+const targetOf = (p, e) => (p && str(p.id, 100) === selfId() ? str(selfInfo().latest, 40)
+  : str(p && p.catalogue_version, 40) || (e ? str(e.version, 40) : ''));
 function versionNode(p, e) {
   if (p && isUpdatable(p) && targetOf(p, e)) return h('span', { class: 'ver upd' }, str(p.version, 40), h('span', { 'aria-hidden': 'true', text: ' → ' }), h('span', { class: 'vh', text: ' to ' }), targetOf(p, e));
   return h('span', { class: 'ver', text: str(p ? p.version : e.version, 40) });
@@ -521,10 +533,10 @@ function installedItem(p) {
 function selfItem(p) {
   const id = str(p.id, 100), name = str(p.name, 64) || 'openCatalog', e = entryOf(id);
   const action = busyFor(id) ? h('span', { class: 'busy-text', text: busyText(id) })
-    : isUpdatable(p) ? btn('Update', 'primary', () => run('update', { plugin_id: id }, id), 'installed-act-' + id, 'Update ' + name) : null;
+    : isUpdatable(p) ? btn('Update', 'primary', () => run('update', { plugin_id: id }, id), 'installed-act-' + id, 'Update ' + name + (targetOf(p, e) ? ' to ' + targetOf(p, e) : '')) : null;
   return item('installed', id, name, {
     tile: h('img', { src: 'icon.png', alt: '', width: 32, height: 32, class: 'logo-img' }), led: statusOf(p).led,
-    sub: "This page. Disable or remove it from openHop's Plugins page.", version: versionNode(p, e), action, menu: null, drawer: null });
+    sub: "This page. It updates from its own GitHub releases. Disable or remove it from openHop's Plugins page.", version: versionNode(p, e), action, menu: null, drawer: null });
 }
 
 // ---------------------------------------------------------------- About tab
@@ -558,7 +570,7 @@ function buildSettings() {
     h('div', { class: 'field' }, h('label', { for: 's-url', text: 'Catalogue URL (overrides the repository)' }), url,
       h('p', { class: 'hint', id: 's-url-hint', text: 'Leave empty to use the repository above. Must be https.' }), errs.url));
   const info = h('div', { class: 'status-box' });
-  let loaded = false, saving = false, base = null;
+  let loaded = false, saving = false, base = null, loadErr = '';
   const values = () => ({ repo: repo.value.trim(), ref: ref.value.trim(), url: url.value.trim(), hours: Number(hours.value) });
   const expectedSource = (v) => (v.url ? v.url : v.repo + '@' + v.ref);
 
@@ -583,7 +595,7 @@ function buildSettings() {
     const v = values();
     const changed = !base || v.repo !== base.repo || v.ref !== base.ref || v.url !== base.url || v.hours !== base.hours;
     save.disabled = !ok || !loaded || saving || !changed;
-    why.textContent = !loaded ? 'Loading your settings…' : saving ? 'Saving…' : !ok ? 'Fix the highlighted fields to save.' : !changed ? 'No changes to save.' : '';
+    why.textContent = !loaded ? (loadErr || 'Loading your settings…') : saving ? 'Saving…' : !ok ? 'Fix the highlighted fields to save.' : !changed ? 'No changes to save.' : '';
     return ok;
   };
   for (const i of [repo, ref, url, hours]) i.addEventListener('input', check);
@@ -635,12 +647,59 @@ function buildSettings() {
     } else { saveMsg.className = 'result info'; saveMsg.textContent = 'Saved. Fetching ' + w.expected + '…'; }
   }
 
+  // Updates: openCatalog's own release (from GitHub) and the two auto-update toggles.
+  const autoSelf = h('input', { type: 'checkbox', id: 's-auto-self', 'aria-describedby': 's-auto-self-hint' });
+  const autoPlugins = h('input', { type: 'checkbox', id: 's-auto-plugins', 'aria-describedby': 's-auto-plugins-hint' });
+  const updInfo = h('div', { class: 'status-box' });
+  const updActs = h('div', { class: 'stack' });
+  const updMsg = h('div', { class: 'result', role: 'status', hidden: true });
+  const updSave = h('button', { type: 'submit', class: 'btn primary', text: 'Save update settings', disabled: true, 'aria-describedby': 'upd-why' });
+  const updWhy = h('p', { class: 'hint', id: 'upd-why' });
+  let updLoaded = false, updSaving = false, updBase = null, lastPaused = null;
+  const updValues = () => ({ self: autoSelf.checked, plugins: autoPlugins.checked });
+  const updCheck = () => {
+    const v = updValues(), changed = !updBase || v.self !== updBase.self || v.plugins !== updBase.plugins;
+    updSave.disabled = !updLoaded || updSaving || !changed;
+    updWhy.textContent = !updLoaded ? (loadErr || 'Loading your settings…') : updSaving ? 'Saving…' : !changed ? 'No changes to save.' : '';
+  };
+  for (const i of [autoSelf, autoPlugins]) i.addEventListener('change', updCheck);
+  const toggle = (input, id, label, hint) => h('div', { class: 'field' },
+    h('label', { class: 'check toggle', for: id }, input, h('span', { text: label })),
+    typeof hint === 'string' ? h('p', { class: 'hint toggle-hint', id: id + '-hint', text: hint }) : hint);
+  const pluginsHint = h('p', { class: 'hint toggle-hint', id: 's-auto-plugins-hint' });
+  const updForm = h('form', { class: 'stack', novalidate: true, on: { submit: async (ev) => {
+    ev.preventDefault();
+    if (updSaving || !updLoaded) return;
+    updSaving = true; updSave.classList.add('busy'); updMsg.hidden = true; updCheck();
+    const v = updValues();
+    try {
+      const cfg = await fetchConfig(true);
+      if (cfg._cmd && !hasOpenCmd(cfg._cmd)) delete cfg._cmd; // keep a command the service hasn't processed yet
+      cfg.auto_update_self = v.self; cfg.auto_update_plugins = v.plugins;
+      // Plugin updates are allowed for this catalogue only: a later source change pauses them.
+      // Bound only when this save turns it on (consent for this catalogue); a save of the other
+      // toggle keeps the existing binding, so it can never re-bind a paused toggle silently.
+      if (v.plugins && !updBase.plugins) cfg.auto_update_plugins_source = resolvedSource(cfg);
+      else if (!v.plugins) delete cfg.auto_update_plugins_source;
+      await postConfig(cfg);
+      updBase = v;
+      updMsg.className = 'result ok';
+      updMsg.textContent = 'Saved. ' + (v.self || v.plugins ? 'Automatic updates run after each catalogue refresh or release check.' : 'Nothing updates without you.');
+    } catch (e) { updMsg.className = 'result bad'; updMsg.textContent = 'Not saved: ' + e.message; }
+    updSaving = false; updSave.classList.remove('busy'); updMsg.hidden = false; updCheck();
+  } } },
+    h('fieldset', { class: 'plain' }, h('legend', { text: 'Automatic updates' }),
+      toggle(autoSelf, 's-auto-self', 'Update openCatalog automatically', 'Installs a newer openCatalog release from GitHub 24 hours after it or its files were published; openCatalog restarts to finish.'),
+      toggle(autoPlugins, 's-auto-plugins', 'Update managed plugins automatically', pluginsHint)),
+    h('div', { class: 'form-actions' }, updSave, updWhy), updMsg);
+
   const refreshBtnHost = h('div');
   const disclaimer = h('p', { class: 'sub muted disclaimer' }, 'Read this first: no warranty, and plugins are not sandboxed. ',
     h('a', { href: '#about', text: 'Read the full notice on the About tab.', on: { click: (e) => { e.preventDefault(); go('about', true); } } }));
   const root = h('section', { 'aria-labelledby': 'pt-settings', class: 'panel' },
     h('div', { class: 'panel-head' }, h('h2', { class: 'panel-title display', id: 'pt-settings', text: 'Settings' })), form,
     h('section', { class: 'sub stack', 'aria-labelledby': 'st-status' }, h('h3', { id: 'st-status', text: 'Catalogue status' }), info, refreshBtnHost),
+    h('section', { class: 'sub stack', 'aria-labelledby': 'st-updates' }, h('h3', { id: 'st-updates', text: 'Updates' }), updInfo, updActs, updForm),
     disclaimer);
 
   fetchConfig().then((c) => {
@@ -651,8 +710,12 @@ function buildSettings() {
     hours.value = Number.isInteger(c.refresh_hours) ? c.refresh_hours : 6;
     base = values();
     loaded = true; check();
-  }).catch((e) => { errs.repo.textContent = 'Could not load the settings: ' + e.message; });
-  check();
+    autoSelf.checked = c.auto_update_self === true;
+    // On only while it is bound to the catalogue configured now (the service pauses it otherwise).
+    autoPlugins.checked = c.auto_update_plugins === true && c.auto_update_plugins_source === resolvedSource(c);
+    updBase = updValues(); updLoaded = true; updCheck();
+  }).catch((e) => { loadErr = 'Could not load the settings: ' + e.message; errs.repo.textContent = loadErr; check(); updCheck(); });
+  check(); updCheck();
 
   const update = () => {
     watchSave();
@@ -671,6 +734,44 @@ function buildSettings() {
     if (!c.error && !warns.length && c.fetched_at) nodes.push(h('p', { class: 'muted small', text: 'No errors or warnings.' }));
     rebuild(info, nodes);
     rebuild(refreshBtnHost, [btn('Refresh catalogue now', '', () => run('refresh', {}, '*'), 'refresh'), h('p', { class: 'muted small', text: 'At most once a minute; sooner returns the cached list.' }), outcomeNode('*')]);
+
+    const me = selfInfo(), sid = selfId();
+    const running = str(me.version, 40) || str(rt && rt.version, 40), latest = str(me.latest, 40);
+    const checked = me.checked_at != null && Number.isFinite(Number(me.checked_at));
+    const newest = me.update_available === true ? latest + ' is available' : latest ? 'Up to date' + (latest !== running ? ' (newest release ' + latest + ')' : '') : checked ? 'No release found' : 'Not checked yet';
+    const repo = repoUrl(str(me.repository, 140));
+    const unodes = [h('dl', { class: 'kv' },
+      h('dt', { text: 'Running version' }), h('dd', { text: running || 'Not reported yet' }),
+      h('dt', { text: 'Newest release' }), h('dd', { text: newest }),
+      h('dt', { text: 'Last checked' }), h('dd', { title: checked ? new Date(Number(me.checked_at) * 1000).toLocaleString() : null, text: checked ? ago(me.checked_at) : 'Not checked yet' }),
+      h('dt', { text: 'Updates from' }), h('dd', null, repo ? extLink(repo + '/releases', str(me.repository, 140) + ' releases') : 'GitHub releases'))];
+    const lu = isObj(me.last_update) ? me.last_update : null;
+    if (lu && str(lu.to, 40)) unodes[0].append(h('dt', { text: 'Last update' }), h('dd', { text: str(lu.from, 40) + ' → ' + str(lu.to, 40) + (lu.auto === true ? ', automatically' : '') + (Number.isFinite(Number(lu.at)) ? ', ' + ago(lu.at) : '') }));
+    if (me.error) unodes.push(h('div', { class: 'banner bad', role: 'alert' }, h('b', { text: "Couldn't check for updates: " }), str(me.error, 500)));
+    // S7: automatic self-updates wait 24 h after GitHub published the release; Update now doesn't.
+    if (me.update_available === true && me.auto_update_self === true) {
+      const at = Number(me.auto_install_at);
+      unodes.push(h('p', { class: 'muted small', text: me.auto_install_at != null && Number.isFinite(at)
+        ? latest + ' is available. It installs automatically from ' + new Date(at * 1000).toLocaleString() + ' (24 hours after it was published or its files last changed), or now with Update now.'
+        : latest + " is available. It won't install automatically because GitHub didn't say when it or its files were published; use Update now." }));
+    }
+    const paused = me.auto_update_plugins_paused === true;
+    // The service paused it (the catalogue changed since it was turned on): show it off, as
+    // the service treats it, so a save can only turn it on again by a fresh tick here.
+    if (paused && lastPaused !== true && updLoaded && !updSaving && updBase && updBase.plugins && autoPlugins.checked) {
+      autoPlugins.checked = false; updBase = Object.assign({}, updBase, { plugins: false }); updCheck();
+    }
+    if ('auto_update_plugins_paused' in me) lastPaused = paused;
+    if (paused) unodes.push(h('div', { class: 'banner warn', role: 'status' }, ...(me.auto_update_plugins_paused_why === 'source_changed'
+      ? [h('b', { text: 'Automatic plugin updates paused: the catalogue changed. ' }), 'Turn on "Update managed plugins automatically" again to allow updates from ', h('span', { class: 'src', text: sourceOf() || 'the new catalogue' }), '.']
+      : [h('b', { text: 'Automatic plugin updates are paused ' }), 'until you turn them on again on this page. Turning them on allows updates from ', h('span', { class: 'src', text: sourceOf() || 'the current catalogue' }), '.'])));
+    pluginsHint.textContent = 'Installs newer versions that ' + (sourceOf() || 'the catalogue') + ' lists for the plugins openCatalog manages, stable releases only; plugins installed some other way are never touched.';
+    rebuild(updInfo, unodes);
+    rebuild(updActs, [h('div', { class: 'inline' },
+      me.update_available === true ? (busyFor(sid) ? h('span', { class: 'busy-text', text: busyText(sid) }) : btn('Update now', 'primary', () => run('update', { plugin_id: sid }, sid), 'self-update', 'Update openCatalog to ' + latest)) : null,
+      pendingFor('self-check') ? h('span', { class: 'busy-text', role: 'status', text: 'Checking…' }) : btn('Check now', '', () => run('check_update', {}, 'self-check'), 'self-check')),
+    h('p', { class: 'muted small', text: 'openCatalog checks GitHub every 6 hours and when you open this page. Check now works at most once a minute. The catalogue\'s copy of openCatalog is only for new installs.' }),
+    outcomeNode('self-check'), outcomeNode(sid)]);
   };
   return { root, update };
 }
@@ -699,7 +800,7 @@ function banners() {
 /* Plain-language headline for a failed job, chosen by the kind of failure. */
 function failureHeadline(j, name) {
   const err = str(j.error, 500), fs = str(j.failed_stage, 20);
-  if (/sha-?256|checksum|mismatch/i.test(err)) return "The download didn't match the catalogue's checksum, so nothing was installed.";
+  if (/sha-?256|checksum|mismatch/i.test(err)) return "The download didn't match " + (str(j.plugin_id, 100) === selfId() ? "the release's" : "the catalogue's") + ' checksum, so nothing was installed.';
   if (fs === 'downloading' || /download|timed out|timeout|HTTP \d{3}|unreachable|connection/i.test(err) && fs !== 'installing') return "Couldn't download " + name + '. Check the repeater\'s internet connection and try again.';
   if (/version|downgrade|newer|requires|min_repeater/i.test(err) && (fs === 'verifying' || !fs)) return "The version check failed, so " + name + ' was left as it was.';
   return "openHop's plugin manager reported an error" + (fs && STAGE_LABEL[fs] ? ' while ' + STAGE_LABEL[fs].toLowerCase() : '') + '.';
@@ -730,6 +831,7 @@ function jobPanel() {
   const cmd = jobCmds.get(jid);
   const action = str(j.action, 20);
   const replacing = (cmd && cmd.args.replace) || jobSeen.list.includes('removing');
+  const auto = j.auto === true, how = auto ? ' automatically' : '';
   const verb = action === 'update' ? ['Updating', 'Update', 'Updated ' + name] : replacing ? ['Reinstalling', 'Reinstall', 'Reinstalled ' + name]
     : cmd && cmd.args.replace ? ['Taking over', 'Take over', 'openCatalog now manages ' + name] : ['Installing', 'Install', 'Installed ' + name];
   const stages = jobStages(j);
@@ -743,11 +845,12 @@ function jobPanel() {
     return h('li', { class: 'seg ' + c, title: STAGE_LABEL[s] + state, 'aria-current': c === 'now' ? 'step' : null }, h('span', { class: 'vh', text: STAGE_LABEL[s] + state }));
   });
   const dismiss = () => { dismissedJob = jid; render(); };
-  const label = failed ? h('p', { class: 'job-label' }, h('b', { text: verb[1] + ' of ' + name + ' failed. ' }), failureHeadline(j, name))
-    : h('p', { class: 'job-label' }, done ? verb[2] + '.' : verb[0] + ' ' + name + ': ' + (STAGE_LABEL[j.stage] || 'Starting').toLowerCase());
+  const label = failed ? h('p', { class: 'job-label' }, h('b', { text: (auto ? 'Automatic ' + verb[1].toLowerCase() : verb[1]) + ' of ' + name + ' failed. ' }), failureHeadline(j, name))
+    : h('p', { class: 'job-label' }, done ? verb[2] + how + '.' : verb[0] + ' ' + name + how + ': ' + (STAGE_LABEL[j.stage] || 'Starting').toLowerCase());
   const open = failed && jobDetails === jid;
   const acts = [];
   if (failed && cmd) acts.push(btn('Try again', 'primary sm', () => { dismissedJob = jid; run(cmd.action, cmd.args, cmd.plugin_id); }, 'job-retry'));
+  else if (failed && auto && action === 'update') { const pid = str(j.plugin_id, 100); acts.push(btn('Try again', 'primary sm', () => { dismissedJob = jid; run('update', { plugin_id: pid }, pid); }, 'job-retry')); }
   if (failed && j.error) acts.push(h('button', { type: 'button', class: 'btn sm', 'aria-expanded': String(open), 'aria-controls': 'job-detail', 'data-key': 'job-details', text: 'Details',
     on: { click: () => { jobDetails = open ? '' : jid; render(); } } }));
   if (!running) acts.push(h('button', { type: 'button', class: 'btn ghost sm', 'data-key': 'job-dismiss', text: 'Dismiss', on: { click: dismiss } }));
@@ -815,6 +918,7 @@ async function refreshRuntime() {
     const r = await fetchRuntime();
     rt = r; rtState = Object.keys(r).length ? 'ok' : 'empty'; rtError = '';
     if (r.updated_at !== beatValue) { if (beatValue !== null) beatChanged = true; beatValue = r.updated_at; beatSeenAt = Date.now(); }
+    noteSelfUpdate(r);
     collectResults();
   } catch (e) {
     rtState = 'error'; rtError = e.message;
@@ -836,12 +940,36 @@ function maybeAutoRefresh() {
   if (c.fetched_at != null && Number.isFinite(at) && Number.isFinite(now) && now - at < AUTO_REFRESH_S) return;
   run('refresh', {}, '*');
 }
+// The same for openCatalog's own releases: after the catalogue decision, opening the page
+// asks for a release check once when the last one is more than AUTO_REFRESH_S old (or never
+// succeeded). The service answers at most once a minute.
+let autoCheckTried = false;
+function maybeAutoCheck() {
+  if (autoCheckTried || !autoRefreshTried || locked()) return;
+  autoCheckTried = true;
+  const me = selfInfo();
+  if (!('checked_at' in me)) return; // a service from before 1.2.0 has no release check
+  const at = Number(me.checked_at), now = Number(rt.updated_at);
+  if (me.checked_at != null && Number.isFinite(at) && Number.isFinite(now) && now - at < AUTO_REFRESH_S) return;
+  run('check_update', {}, 'self-check');
+}
+/* The service came back on a newer version that it installed by itself: say so once. */
+let seenVersion = '';
+function noteSelfUpdate(r) {
+  const v = str(r.version, 40);
+  if (!v) return;
+  const me = isObj(r.self) ? r.self : {}, lu = isObj(me.last_update) ? me.last_update : null;
+  if (seenVersion && v !== seenVersion && lu && lu.auto === true && str(lu.to, 40) === v)
+    outcomes.set(str(me.id, 100) || PLUGIN_ID, { ok: true, text: 'openCatalog updated itself automatically to ' + v + (str(lu.from, 40) ? ' (from ' + str(lu.from, 40) + ').' : '.') });
+  seenVersion = v;
+}
 function poll() {
   if (polling) return polling;
   clearTimeout(timer);
   polling = (async () => {
     await refreshRuntime();
     maybeAutoRefresh();
+    maybeAutoCheck();
     observeJob();
     pumpQueue();
     // Redraw only when something visible changed. The service rewrites runtime.json every
@@ -851,7 +979,7 @@ function poll() {
     const { updated_at: _beat, ...rtShown } = rt || {};
     const sig = JSON.stringify([rtShown, serviceStatus().level, rtState, rtError, pending.size, [...outcomes], queue && [queue.ids, queue.cur, queue.done, !!queue.failed], dismissedJob, !!saveWatch && Date.now()]);
     if (sig !== lastSig) { lastSig = sig; render(); }
-    schedule(pending.size || jobRunning() || queue || saveWatch ? FAST_MS : document.hidden ? 8000 : POLL_MS);
+    schedule(pending.size || jobBusy() || queue || saveWatch ? FAST_MS : document.hidden ? 8000 : POLL_MS);
   })().finally(() => { polling = null; });
   return polling;
 }

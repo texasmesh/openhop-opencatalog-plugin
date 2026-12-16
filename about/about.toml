@@ -2,7 +2,7 @@
 # Keep it in step with docs/ATTRIBUTION.md. Python packages come from the SBOM: don't list them here.
 
 [plugin]
-summary = "openCatalog browses a GitHub-hosted plugin catalogue and installs, updates, enables, disables or removes openHop Repeater plugins from one page. It installs only pinned releases: each wheel is downloaded from GitHub Releases and checked against the sha256 the catalogue lists before openHop's plugin manager installs it."
+summary = "openCatalog browses a GitHub-hosted plugin catalogue and installs, updates, enables, disables or removes openHop Repeater plugins from one page. It installs only pinned releases: each wheel is downloaded from GitHub Releases and checked against the sha256 the catalogue lists before openHop's plugin manager installs it. openCatalog updates itself from its own GitHub releases, checked against the sha256 published with each release (this checks the download, not who made it)."
 copyright = "Copyright (c) 2026 openhop-opencatalog-plugin contributors"
 license = "MIT"
 
@@ -28,8 +28,8 @@ url = "https://github.com/zfouts/opencatalog"
 
 [[services]]
 name = "GitHub"
-used_for = "The catalogue (raw.githubusercontent.com), plugin wheels (GitHub Releases), and the plugin logos the catalogue lists"
-terms = "GitHub's raw file hosting, release downloads and image hosts, under GitHub's Terms of Service"
+used_for = "The catalogue (raw.githubusercontent.com), plugin wheels (GitHub Releases), openCatalog's own release list (api.github.com), and the plugin logos the catalogue lists"
+terms = "GitHub's raw file hosting, REST API, release downloads and image hosts, under GitHub's Terms of Service"
 url = "https://docs.github.com/en/site-policy/github-terms/github-terms-of-service"
 
 [[services]]
@@ -49,14 +49,19 @@ what = "The same GET, to that HTTPS URL instead of GitHub"
 when = "As above, only while catalogue_url is set"
 
 [[egress]]
+to = "GitHub's API (api.github.com)"
+what = "GET for the list of openCatalog's own releases (repos/zfouts/openhop-opencatalog-plugin/releases), unauthenticated. User-Agent openhop-opencatalog. Nothing about this repeater or its plugins is sent."
+when = "At start, every 6 hours, on Check now (at most once a minute), when you open the page and the last check is over 10 minutes old, and before updating openCatalog if the last check is over 10 minutes old"
+
+[[egress]]
 to = "GitHub Releases (github.com, redirected to release-assets.githubusercontent.com)"
-what = "GET for the plugin's release wheel at the wheel_url the catalogue lists. User-Agent openhop-opencatalog."
-when = "Only when you install or update a plugin on the page, or hand one to openCatalog and it has to be reinstalled"
+what = "GET for the plugin's release wheel at the wheel_url the catalogue lists, or for openCatalog's own release wheel and its .sha256 file. User-Agent openhop-opencatalog."
+when = "When you install or update a plugin on the page, or hand one to openCatalog and it has to be reinstalled; when an automatic update you turned on runs; the .sha256 file when a release check finds a newer openCatalog"
 
 [[egress]]
 to = "openHop's plugin manager on this repeater (local socket plugin-manager.sock)"
 what = "Requests to list plugins and read one's status, and to install a downloaded wheel (its local path), enable, disable, restart or uninstall a plugin. Stays on this machine."
-when = "Every 5 seconds for the plugin list; the rest when you ask for them on the page"
+when = "Every 5 seconds for the plugin list; the rest when you ask for them on the page, or when an automatic update you turned on runs"
 
 [[egress]]
 to = "From your browser: GitHub image hosts (raw.githubusercontent.com, github.com, avatars.githubusercontent.com, user-images.githubusercontent.com)"

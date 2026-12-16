@@ -42,11 +42,24 @@ and offers **Manage with openCatalog**:
 
 **Installed** lists every plugin on the repeater. When the catalogue has a
 newer version of one, it shows **Update to** and the new version number. Press it. A running
-plugin is restarted. Updates only happen when you press the button, and a
-version that isn't newer than the installed one is refused.
+plugin is restarted. A version that isn't newer than the installed one is refused.
 
-openCatalog is in that list too, and updates itself the same way. The page
-reconnects when the service restarts.
+openCatalog is in that list too, but it updates from its own
+[GitHub releases](https://github.com/zfouts/openhop-opencatalog-plugin/releases),
+not from the catalogue. It checks for a new release every 6 hours and when you
+open the page; **Settings → Updates** shows what it found, with **Update now**
+and **Check now**. The page reconnects when the service restarts.
+
+Updates happen when you press the button, unless you turn on automatic updates
+in **Settings → Updates**: **Update openCatalog automatically** and **Update
+managed plugins automatically** are separate, and both start off. Automatic
+updates follow the same rules (never a downgrade, never a different
+repository), never touch a plugin openCatalog doesn't manage, and a version
+that failed is tried again after 1 hour, then 6 hours, then once a day.
+openCatalog installs its own new release automatically only 24 hours after it
+(or any of its files) was published or last changed; **Update now** doesn't wait. Plugin updates are allowed
+for the catalogue you turned them on with: change the catalogue and they pause
+until you turn them on again.
 
 Only plugins installed by openCatalog can be updated from it, and only from
 the repository they were installed from. **Enable**, **Disable** and

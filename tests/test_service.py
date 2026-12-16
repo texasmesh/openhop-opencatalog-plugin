@@ -15,7 +15,9 @@ from typing import Any, Optional
 
 import pytest
 
-from opencatalog import net, service as service_mod, wheel
+from packaging.version import Version
+
+from opencatalog import net, selfupdate, service as service_mod, wheel
 from opencatalog.constants import (
     BACKOFF_START_S,
     DEFAULT_CATALOGUE_URL,
@@ -23,7 +25,13 @@ from opencatalog.constants import (
     PLUGIN_ID,
     SELF_REPOSITORY,
 )
-from opencatalog.errors import CatalogueError, DownloadError, ManagerError, WheelError
+from opencatalog.errors import (
+    CatalogueError,
+    DownloadError,
+    ManagerError,
+    ReleaseError,
+    WheelError,
+)
 from opencatalog.service import Service
 
 T0 = 1797030900.0
@@ -212,6 +220,30 @@ def wheels(tmp_path, monkeypatch):
     return w
 
 
+class FakeSelfCheck:
+    """Stands in for selfupdate.check: GitHub's newest openCatalog release is ``release``
+    (an Entry, or None); the entry is returned only when newer than the running version."""
+
+    def __init__(self):
+        self.release: Optional[Entry] = None
+        self.released_at: Optional[float] = T0 - 2 * 86400   # old enough to auto-install
+        self.fail: Optional[Exception] = None
+        self.calls: list[str] = []
+
+    def __call__(self, current: str) -> selfupdate.SelfCheck:
+        self.calls.append(current)
+        if self.fail is not None:
+            raise self.fail
+        r = self.release
+        if r is None:
+            return selfupdate.SelfCheck(None, None)
+        return selfupdate.SelfCheck(r.version, r if Version(r.version) > Version(current) else None,
+                                    self.released_at)
+
+
+RUNNING = "1.0.0"   # the running openCatalog version in these tests
+
+
 class Env:
     def __init__(self, tmp_path: Path, wheels: Wheels):
         # openHop's layout: <plugins_root>/<id>/data, so plugins_root = dir.parents[1]
@@ -224,6 +256,7 @@ class Env:
         self.catalogue = Cat((entry(),))
         self.clients: list[FakeClient] = []
         self.n = 0
+        self.github = FakeSelfCheck()
 
     def factory(self, url):
         c = FakeClient(url, self.catalogue)
@@ -236,7 +269,7 @@ class Env:
 
     def service(self) -> Service:
         return Service(self.dir, manager=self.manager, client_factory=self.factory,
-                       clock=self.clock)
+                       clock=self.clock, self_check=self.github)
 
     def cid(self, offset_s: float = 0.0) -> str:
         self.n += 1
@@ -253,7 +286,8 @@ class Env:
 
 
 @pytest.fixture
-def env(tmp_path, wheels):
+def env(tmp_path, wheels, monkeypatch):
+    monkeypatch.setattr(service_mod, "__version__", RUNNING)
     return Env(tmp_path, wheels)
 
 
@@ -894,12 +928,22 @@ async def test_update_not_installed(env):
 
 
 # ------------------------------------------------------------ self-update ----
+# openCatalog updates from its own GitHub releases (env.github), never from the catalogue.
+
+
+def self_release(version="1.1.0", sha="b" * 64):
+    return Entry(PLUGIN_ID, version, SELF_REPOSITORY, sha, "openCatalog")
+
+
+def self_update_env(env, *, record=True):
+    if record:
+        managed(env, PLUGIN_ID, "1.0.0", SELF_REPOSITORY)
+    env.manager.rows[PLUGIN_ID] = row(PLUGIN_ID, "1.0.0")
+    env.github.release = self_release()
 
 
 async def test_self_update_persists_result_before_restart(env):
-    managed(env, PLUGIN_ID, "1.0.0", SELF_REPOSITORY)
-    env.manager.rows[PLUGIN_ID] = row(PLUGIN_ID, "1.0.0")
-    env.catalogue = Cat((entry(PLUGIN_ID, "1.1.0", SELF_REPOSITORY),))
+    self_update_env(env)
     svc = env.service()
     cmd = env.cmd("update", plugin_id=PLUGIN_ID)
     seen = {}
@@ -918,15 +962,10 @@ async def test_self_update_persists_result_before_restart(env):
     assert cmd["id"] in seen["mailbox"]["processed"]
     assert seen["runtime"]["mailbox"]["results"][cmd["id"]] == want
     assert seen["runtime"]["job"]["stage"] == "restarting"
+    assert seen["runtime"]["job"]["auto"] is False
     assert seen["installed"]["plugins"][PLUGIN_ID]["version"] == "1.1.0"
     # the restarted process reports the same result
     assert env.service().runtime_payload()["mailbox"]["results"][cmd["id"]] == want
-
-
-def self_update_env(env):
-    managed(env, PLUGIN_ID, "1.0.0", SELF_REPOSITORY)
-    env.manager.rows[PLUGIN_ID] = row(PLUGIN_ID, "1.0.0")
-    env.catalogue = Cat((entry(PLUGIN_ID, "1.1.0", SELF_REPOSITORY),))
 
 
 def assert_handed_off(env, cid):
@@ -1016,19 +1055,88 @@ async def test_self_update_restart_error_is_reported(env):
     assert env.read("installed.json")["plugins"][PLUGIN_ID]["version"] == "1.1.0"
 
 
+async def test_self_update_uses_github_not_the_catalogue(env):
+    """The manual Update for openCatalog installs GitHub's release; the catalogue's
+    opencatalog entry (newer here, from a fork) is ignored."""
+    self_update_env(env)
+    env.catalogue = Cat((entry(PLUGIN_ID, "9.0.0", SELF_REPOSITORY, sha="c" * 64),))
+    svc = env.service()
+    await svc._refresh_if_due()
+    res = await run(svc, env, "update", plugin_id=PLUGIN_ID)
+    assert ok(res) == {"plugin_id": PLUGIN_ID, "from": "1.0.0", "to": "1.1.0"}
+    assert env.github.calls == ["1.0.0"]
+    assert [c for c in env.manager.calls if c[0] == "install"] == \
+        [("install", f"{PLUGIN_ID}__1.1.0.whl")]
+    rec = env.read("installed.json")["plugins"][PLUGIN_ID]
+    assert (rec["repository"], rec["version"], rec["sha256"]) == \
+        (SELF_REPOSITORY, "1.1.0", "b" * 64)
+    assert rec["catalogue_url"] == service_mod.SELF_RELEASES_URL
+
+
+async def test_self_update_without_catalogue_entry(env):
+    """The catalogue needn't list openCatalog at all (or be reachable) for a self-update."""
+    self_update_env(env, record=False)
+    env.catalogue = Cat(())
+    svc = env.service()
+    res = await run(svc, env, "update", plugin_id=PLUGIN_ID)
+    assert ok(res) == {"plugin_id": PLUGIN_ID, "from": "1.0.0", "to": "1.1.0"}
+    assert env.manager.ops() == ["install", "status", "restart"]
+    rec = env.read("installed.json")["plugins"][PLUGIN_ID]
+    assert rec["repository"] == SELF_REPOSITORY and rec["version"] == "1.1.0"
+
+
 async def test_self_update_requires_self_repository(env):
-    managed(env, PLUGIN_ID, "1.0.0", "evil/fork")
-    env.manager.rows[PLUGIN_ID] = row(PLUGIN_ID, "1.0.0")
-    env.catalogue = Cat((entry(PLUGIN_ID, "1.1.0", "evil/fork"),))
+    self_update_env(env)
+    env.github.release = Entry(PLUGIN_ID, "1.1.0", "evil/fork", "b" * 64)
     svc = env.service()
     assert "wrong repository" in err(await run(svc, env, "update", plugin_id=PLUGIN_ID))
     assert env.manager.ops() == []
+    assert svc.runtime_payload()["self"]["update_available"] is False
+
+
+@pytest.mark.parametrize("release", ["1.0.0", "0.9.0", None])
+async def test_self_update_never_downgrades(env, release):
+    self_update_env(env)
+    env.github.release = self_release(release) if release else None
+    svc = env.service()
+    msg = err(await run(svc, env, "update", plugin_id=PLUGIN_ID))
+    assert "no newer openCatalog release on GitHub" in msg
+    assert env.manager.ops() == [] and not env.wheels.made
+    assert svc.runtime_payload()["self"]["update_available"] is False
+
+
+async def test_self_update_not_newer_than_what_openhop_has(env):
+    """openHop already has a newer copy installed (not yet restarted into): refused."""
+    self_update_env(env)
+    env.manager.rows[PLUGIN_ID] = row(PLUGIN_ID, "1.2.0")
+    svc = env.service()
+    assert "not newer than installed 1.2.0" in err(await run(svc, env, "update",
+                                                             plugin_id=PLUGIN_ID))
+    assert env.manager.ops() == []
+
+
+async def test_self_update_github_error_is_reported(env):
+    self_update_env(env)
+    env.github.fail = ReleaseError("GitHub release check failed: HTTP 403")
+    svc = env.service()
+    assert err(await run(svc, env, "update", plugin_id=PLUGIN_ID)) == \
+        "GitHub release check failed: HTTP 403"
+    assert env.manager.ops() == []
+    assert env.read("runtime.json")["self"]["error"] == "GitHub release check failed: HTTP 403"
+
+
+async def test_self_update_uses_last_answer_when_recheck_fails(env):
+    self_update_env(env)
+    svc = env.service()
+    await svc._self_check_if_due()
+    env.clock.advance(service_mod.CACHE_TTL_S + 1)
+    env.github.fail = ReleaseError("GitHub release check failed: network error")
+    assert ok(await run(svc, env, "update", plugin_id=PLUGIN_ID))["to"] == "1.1.0"
+    assert len(env.github.calls) == 2
 
 
 async def test_self_update_w4_mismatch_never_restarts(env):
-    managed(env, PLUGIN_ID, "1.0.0", SELF_REPOSITORY)
-    env.manager.rows[PLUGIN_ID] = row(PLUGIN_ID, "1.0.0")
-    env.catalogue = Cat((entry(PLUGIN_ID, "1.1.0", SELF_REPOSITORY),))
+    self_update_env(env)
     env.manager.status_override = {"id": PLUGIN_ID, "version": "1.0.0"}
     svc = env.service()
     msg = err(await run(svc, env, "update", plugin_id=PLUGIN_ID))
@@ -1048,30 +1156,7 @@ async def test_self_install_refused(env, replace):
     assert env.manager.ops() == [] and not env.wheels.made
 
 
-async def test_self_update_without_record(env):
-    """openCatalog is always managed: no installed.json record is needed (first upload)."""
-    env.manager.rows[PLUGIN_ID] = row(PLUGIN_ID, "1.0.0")
-    env.catalogue = Cat((entry(PLUGIN_ID, "1.1.0", SELF_REPOSITORY),))
-    svc = env.service()
-    res = await run(svc, env, "update", plugin_id=PLUGIN_ID)
-    assert ok(res) == {"plugin_id": PLUGIN_ID, "from": "1.0.0", "to": "1.1.0"}
-    assert env.manager.ops() == ["install", "status", "restart"]
-    rec = env.read("installed.json")["plugins"][PLUGIN_ID]
-    assert rec["repository"] == SELF_REPOSITORY and rec["version"] == "1.1.0"
-
-
-async def test_self_update_without_record_checks_repo_and_version(env):
-    env.manager.rows[PLUGIN_ID] = row(PLUGIN_ID, "1.0.0")
-    env.catalogue = Cat((entry(PLUGIN_ID, "1.1.0", "evil/fork"),))
-    svc = env.service()
-    assert "repository" in err(await run(svc, env, "update", plugin_id=PLUGIN_ID))
-    env.catalogue = Cat((entry(PLUGIN_ID, "1.0.0", SELF_REPOSITORY),))
-    svc = env.service()
-    assert "not newer" in err(await run(svc, env, "update", plugin_id=PLUGIN_ID))
-    assert env.manager.ops() == []
-
-
-async def test_self_row_is_managed(env):
+async def test_self_row_is_managed_and_targets_github(env):
     env.manager.rows[PLUGIN_ID] = row(PLUGIN_ID, "1.0.0")
     env.catalogue = Cat((entry(PLUGIN_ID, "1.1.0", SELF_REPOSITORY),))
     svc = env.service()
@@ -1079,7 +1164,15 @@ async def test_self_row_is_managed(env):
     await svc._refresh_installed()
     (r,) = svc.runtime_payload()["installed"]
     assert r["id"] == PLUGIN_ID and r["managed"] is True
-    assert r["update_available"] is True and r["catalogue_version"] == "1.1.0"
+    # the catalogue's newer entry does not make an update: only GitHub does
+    assert r["update_available"] is False and r["catalogue_version"] == "1.1.0"
+    env.github.release = self_release("1.0.5")
+    await svc._self_check_if_due()
+    (r,) = svc.runtime_payload()["installed"]
+    assert r["update_available"] is True
+    me = svc.runtime_payload()["self"]
+    assert (me["latest"], me["update_available"], me["checked_at"], me["error"]) == \
+        ("1.0.5", True, T0, None)
 
 
 @pytest.mark.parametrize("action", ["disable", "uninstall"])
@@ -1088,6 +1181,483 @@ async def test_self_disable_uninstall_refused(env, action):
     svc = env.service()
     assert "itself" in err(await run(svc, env, action, plugin_id=PLUGIN_ID))
     assert env.manager.ops() == []
+
+
+# ----------------------------------------------------------- release checks ----
+
+
+async def test_scheduled_self_check_and_backoff(env):
+    svc = env.service()
+    env.github.fail = ReleaseError("GitHub release check failed: network error")
+    await svc._self_check_if_due()
+    me = env.read("runtime.json")["self"]
+    assert me["error"] == "GitHub release check failed: network error"
+    assert me["checked_at"] is None and me["latest"] is None
+    assert svc._self_next == T0 + BACKOFF_START_S
+    await svc._self_check_if_due()                      # not due yet: no call
+    assert len(env.github.calls) == 1
+    env.clock.advance(BACKOFF_START_S)
+    await svc._self_check_if_due()
+    assert svc._self_backoff == 2 * BACKOFF_START_S     # doubling
+    env.github.fail = None
+    env.github.release = self_release()
+    env.clock.advance(2 * BACKOFF_START_S)
+    await svc._self_check_if_due()
+    me = env.read("runtime.json")["self"]
+    assert (me["error"], me["latest"], me["update_available"]) == (None, "1.1.0", True)
+    assert svc._self_next == env.clock.t + service_mod.SELF_CHECK_INTERVAL_S == \
+        env.clock.t + 6 * 3600
+
+
+async def test_self_check_internal_error_is_short(env):
+    svc = env.service()
+    env.github.fail = RuntimeError("/secret/path exploded")
+    await svc._self_check_if_due()              # never raises
+    assert env.read("runtime.json")["self"]["error"] == "internal error"
+
+
+async def test_check_update_command_and_rate_limit(env):
+    svc = env.service()
+    env.github.release = self_release("1.1.0")
+    assert ok(await run(svc, env, "check_update")) == \
+        {"version": "1.0.0", "latest": "1.1.0", "update_available": True}
+    env.github.release = self_release("1.2.0")
+    env.clock.advance(MIN_FORCED_REFRESH_S - 1)
+    # within the limit: the last answer, no new request
+    assert ok(await run(svc, env, "check_update"))["latest"] == "1.1.0"
+    assert len(env.github.calls) == 1
+    env.clock.advance(1)
+    assert ok(await run(svc, env, "check_update"))["latest"] == "1.2.0"
+    assert len(env.github.calls) == 2
+
+
+async def test_check_update_error_is_reported(env):
+    svc = env.service()
+    env.github.fail = ReleaseError("GitHub's release list is not valid JSON")
+    assert err(await run(svc, env, "check_update")) == "GitHub's release list is not valid JSON"
+    assert env.read("runtime.json")["self"]["error"] == "GitHub's release list is not valid JSON"
+
+
+async def test_check_update_takes_no_args(env):
+    svc = env.service()
+    assert "unknown argument" in err(await run(svc, env, "check_update", plugin_id="x"))
+    assert env.github.calls == []
+
+
+# ------------------------------------------------------------ auto-update ----
+
+BOUND = {"auto_update_plugins_source": DEFAULT_CATALOGUE_URL}
+
+
+@pytest.mark.parametrize("cfg,want", [
+    ({}, (False, False)),
+    ({"auto_update_self": True}, (True, False)),
+    ({"auto_update_plugins": True, **BOUND}, (False, True)),
+    ({"auto_update_self": True, "auto_update_plugins": True, **BOUND}, (True, True)),
+    ({"auto_update_self": "true", "auto_update_plugins": 1, **BOUND}, (False, False)),
+    ({"auto_update_self": None, "auto_update_plugins": [True], **BOUND}, (False, False)),
+])
+def test_auto_update_toggles_validated_and_off_by_default(env, cfg, want):
+    env.write_config(**cfg)
+    me = env.service().runtime_payload()["self"]
+    assert (me["auto_update_self"], me["auto_update_plugins"]) == want
+    assert me["auto_update_plugins_paused"] is False
+
+
+@pytest.mark.parametrize("bound", [None, OTHER_URL, 5, ""])
+def test_plugin_toggle_needs_the_current_source(env, bound):
+    """auto_update_plugins counts only for the catalogue source it was turned on for."""
+    cfg = {"auto_update_plugins": True}
+    if bound is not None:
+        cfg["auto_update_plugins_source"] = bound
+    env.write_config(**cfg)
+    me = env.service().runtime_payload()["self"]
+    assert (me["auto_update_plugins"], me["auto_update_plugins_paused"]) == (False, True)
+
+
+def auto_env(env, *, self_auto=True, plugins_auto=True):
+    """Managed acme.thing 1.0.0 (catalogue 1.2.0), managed acme.off 1.0.0 disabled
+    (catalogue 2.0.0), unmanaged other.x 1.0.0 (catalogue 3.0.0), and openCatalog 1.0.0
+    with 1.1.0 on GitHub."""
+    data = {"plugins": {
+        pid: {"repository": repo, "version": "1.0.0", "sha256": "a" * 64,
+              "catalogue_url": DEFAULT_CATALOGUE_URL, "installed_at": T0}
+        for pid, repo in (("acme.thing", "acme/thing"), ("acme.off", "acme/off"))}}
+    (env.dir / "installed.json").write_text(json.dumps(data))
+    env.manager.rows.update({
+        "acme.thing": row("acme.thing", "1.0.0"),
+        "acme.off": row("acme.off", "1.0.0", enabled=False),
+        "other.x": row("other.x", "1.0.0"),
+        PLUGIN_ID: row(PLUGIN_ID, "1.0.0"),
+    })
+    env.catalogue = Cat((entry("acme.thing", "1.2.0", "acme/thing"),
+                         entry("acme.off", "2.0.0", "acme/off"),
+                         entry("other.x", "3.0.0", "other/x")))
+    env.github.release = self_release()
+    env.write_config(auto_update_self=self_auto, auto_update_plugins=plugins_auto, **BOUND)
+
+
+def installs(env):
+    return [c[1] for c in env.manager.calls if c[0] == "install"]
+
+
+async def ready(env, **kw):
+    """A service with the catalogue fetched and the release checked."""
+    auto_env(env, **kw)
+    svc = env.service()
+    await svc._refresh_if_due()
+    await svc._self_check_if_due()
+    return svc
+
+
+async def via_poll(svc):
+    """Let _poll start the automatic run (the real trigger), and wait for it."""
+    svc._poll()
+    task = svc._named.get("auto")
+    if task is not None:
+        await task
+    return task is not None
+
+
+async def test_auto_update_order_plugins_then_self(env):
+    svc = await ready(env)
+    assert svc._auto_pending
+    assert await via_poll(svc)
+    assert installs(env) == ["acme.off__2.0.0.whl", "acme.thing__1.2.0.whl",
+                             f"{PLUGIN_ID}__1.1.0.whl"]
+    assert [c for c in env.manager.calls if c[0] != "list"][-1] == ("restart", PLUGIN_ID)
+    # the unmanaged plugin is never touched, even with a newer catalogue version
+    assert all(c[1:] != ("other.x",) for c in env.manager.calls)
+    assert env.manager.rows["other.x"]["version"] == "1.0.0"
+    # the disabled plugin was updated but stays disabled (no enable, no restart)
+    assert ("enable", "acme.off") not in env.manager.calls
+    assert ("restart", "acme.off") not in env.manager.calls
+    assert env.manager.rows["acme.off"]["enabled"] is False
+    assert ("restart", "acme.thing") in env.manager.calls
+    rec = env.read("installed.json")["plugins"]
+    assert (rec["acme.thing"]["version"], rec["acme.off"]["version"],
+            rec[PLUGIN_ID]["version"]) == ("1.2.0", "2.0.0", "1.1.0")
+    job = env.read("runtime.json")["job"]
+    assert job["auto"] is True and job["id"].startswith("auto-")
+    # automatic jobs leave nothing in the command mailbox
+    assert not (env.dir / "mailbox.json").exists()
+
+
+async def test_auto_job_is_visible_before_the_pipeline_starts(env):
+    """While the lookup and list run (before the pipeline's own job), runtime.json already
+    shows a running automatic job and the job lock."""
+    svc = await ready(env, self_auto=False)
+    seen = []
+
+    def at_list():
+        if svc._job_busy:
+            seen.append((env.read("runtime.json")["job"], env.read("runtime.json")["job_busy"]))
+
+    env.manager.hooks["list"] = at_list
+    await via_poll(svc)
+    job, busy = seen[0]
+    assert busy is True
+    assert (job["stage"], job["auto"], job["plugin_id"]) == ("starting", True, "acme.off")
+    assert env.read("runtime.json")["job_busy"] is False
+
+
+async def test_auto_failure_before_the_pipeline_is_shown(env):
+    svc = await ready(env, plugins_auto=False)
+    env.github.release = self_release()
+    env.manager.fail["list"] = ManagerError("plugin manager not reachable")
+    await svc._auto_update()
+    job = env.read("runtime.json")["job"]
+    assert (job["stage"], job["failed_stage"], job["auto"]) == ("failed", "starting", True)
+    assert job["error"] == "plugin manager not reachable"
+    assert env.read("runtime.json")["job_busy"] is False
+
+
+async def test_auto_update_jobs_show_in_runtime(env):
+    svc = await ready(env, self_auto=False)
+    stages = spy_stages(svc)
+    await svc._auto_update()
+    assert stages[:4] == ["starting", "downloading", "verifying", "installing"]
+    assert env.read("runtime.json")["job"]["stage"] == "done"
+
+
+async def test_auto_update_nothing_when_toggles_off(env):
+    svc = await ready(env, self_auto=False, plugins_auto=False)
+    assert not await via_poll(svc)       # pending, but both toggles off: nothing spawned
+    assert installs(env) == [] and not svc._auto_pending
+
+
+async def test_auto_update_self_only(env):
+    svc = await ready(env, plugins_auto=False)
+    await via_poll(svc)
+    assert installs(env) == [f"{PLUGIN_ID}__1.1.0.whl"]
+
+
+async def test_auto_update_plugins_only_never_self(env):
+    svc = await ready(env, self_auto=False)
+    await via_poll(svc)
+    assert installs(env) == ["acme.off__2.0.0.whl", "acme.thing__1.2.0.whl"]
+
+
+async def test_auto_update_skips_repository_change_and_equal_versions(env):
+    auto_env(env, self_auto=False)
+    env.catalogue = Cat((entry("acme.thing", "1.2.0", "evil/thing"),
+                         entry("acme.off", "1.0.0", "acme/off")))
+    svc = env.service()
+    await svc._refresh_if_due()
+    await svc._auto_update()
+    assert installs(env) == []
+
+
+@pytest.mark.parametrize("installed,offered,taken", [
+    ("1.0.0", "1.1.0rc1", False),
+    ("1.0.0", "1.1.0.dev2", False),
+    ("1.0.0", "1.1.0+local.1", False),
+    ("1.1.0rc1", "1.1.0rc2", True),        # already on a pre-release: fine
+    ("1.0.0+edge.3", "1.1.0+edge.4", True),
+    ("1.0.0", "1.1.0", True),
+])
+async def test_auto_plugin_updates_take_stable_releases_only(env, installed, offered, taken):
+    auto_env(env, self_auto=False)
+    env.manager.rows["acme.thing"]["version"] = installed
+    env.catalogue = Cat((entry("acme.thing", offered, "acme/thing"),))
+    svc = env.service()
+    await svc._refresh_if_due()
+    await svc._auto_update()
+    assert installs(env) == ([f"acme.thing__{offered}.whl"] if taken else [])
+
+
+async def test_catalogue_change_pauses_plugin_updates(env, caplog):
+    svc = await ready(env, self_auto=False)
+    env.write_config(auto_update_plugins=True, catalogue_url=OTHER_URL, **BOUND)
+    with caplog.at_level("WARNING"):
+        svc._poll()
+    me = svc.runtime_payload()["self"]
+    assert (me["auto_update_plugins"], me["auto_update_plugins_paused"]) == (False, True)
+    assert "automatic plugin updates paused" in caplog.text and OTHER_URL in caplog.text
+    await svc._refresh_if_due()          # the new source's catalogue (it lists newer ones)
+    await svc._auto_update()
+    assert installs(env) == []
+    # turned on again for the new source: allowed again
+    env.write_config(auto_update_plugins=True, catalogue_url=OTHER_URL,
+                     auto_update_plugins_source=OTHER_URL)
+    svc._poll()
+    assert svc.runtime_payload()["self"]["auto_update_plugins_paused"] is False
+    assert svc._auto_plugins is True
+
+
+async def test_auto_update_retry_backoff_1h_6h_24h(env):
+    """A failing version is retried 1 h, then 6 h, then every 24 h later, and the retry
+    really runs then (_poll sets _auto_pending), without any new fetch."""
+    svc = await ready(env, self_auto=False)
+    env.client.next = env.catalogue = Cat((entry("acme.thing", "1.2.0", "acme/thing"),))
+    await svc._cmd_refresh()
+    env.wheels.download_error = DownloadError("download timed out")
+    await via_poll(svc)
+    # No other trigger (catalogue refresh, release check) in the way: only the retry runs.
+    svc._next_refresh = svc._self_next = float("inf")
+    attempts = [len(env.wheels.made)]
+    for wait in (3600, 6 * 3600, 24 * 3600, 24 * 3600):
+        env.clock.advance(wait - 1)
+        assert not await via_poll(svc)            # not yet due: nothing runs
+        assert len(env.wheels.made) == attempts[-1]
+        env.clock.advance(1)
+        assert await via_poll(svc)                # due: retried without a new trigger
+        attempts.append(len(env.wheels.made))
+    assert attempts == [1, 2, 3, 4, 5]
+    assert env.read("runtime.json")["job"]["stage"] == "failed"
+    env.wheels.download_error = None
+    env.clock.advance(24 * 3600)
+    assert await via_poll(svc)
+    assert installs(env) == ["acme.thing__1.2.0.whl"]
+    assert svc._auto_failed == {} and svc._auto_retry_at is None
+
+
+async def test_failed_version_waits_but_a_new_version_goes_at_once(env):
+    svc = await ready(env, self_auto=False)
+    env.client.next = Cat((entry("acme.thing", "1.2.0", "acme/thing"),))
+    await svc._cmd_refresh()
+    env.wheels.download_error = DownloadError("download timed out")
+    await svc._auto_update()
+    env.wheels.download_error = None
+    env.clock.advance(MIN_FORCED_REFRESH_S)
+    env.client.next = Cat((entry("acme.thing", "1.3.0", "acme/thing"),))
+    await svc._cmd_refresh()
+    await via_poll(svc)
+    assert installs(env) == ["acme.thing__1.3.0.whl"]
+    # the old version's retry is dropped once it comes due and no longer applies
+    env.clock.advance(3600)
+    await via_poll(svc)
+    assert svc._auto_failed == {}
+
+
+async def test_auto_update_self_failure_backs_off_too(env):
+    svc = await ready(env, plugins_auto=False)
+    env.wheels.download_error = DownloadError("download timed out")
+    await via_poll(svc)
+    await svc._auto_update()
+    assert len(env.wheels.made) == 1                       # once
+    env.wheels.download_error = None
+    env.clock.advance(3600)
+    assert await via_poll(svc)
+    assert installs(env) == [f"{PLUGIN_ID}__1.1.0.whl"]
+
+
+async def test_list_failure_still_updates_self_and_retries_plugins(env):
+    svc = await ready(env)
+    real_list = env.manager.list
+    calls = {"n": 0}
+
+    def flaky_list():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise ManagerError("plugin manager not reachable")
+        return real_list()
+
+    env.manager.list = flaky_list
+    await via_poll(svc)
+    # openCatalog's own step was not skipped (its update restarts us, so it runs last)
+    assert installs(env) == [f"{PLUGIN_ID}__1.1.0.whl"]
+    assert svc._auto_retry_at == env.clock.t + service_mod.AUTO_LIST_RETRY_S
+    env.clock.advance(service_mod.AUTO_LIST_RETRY_S)
+    assert await via_poll(svc)
+    assert installs(env)[1:] == ["acme.off__2.0.0.whl", "acme.thing__1.2.0.whl"]
+
+
+async def test_plugins_turned_off_mid_run_still_updates_self(env):
+    svc = await ready(env)
+
+    def turn_off(_name):
+        env.write_config(auto_update_self=True, auto_update_plugins=False)
+        svc._apply_config(svc._read_config())
+
+    env.manager.hooks["install"] = turn_off
+    await via_poll(svc)
+    assert installs(env) == ["acme.off__2.0.0.whl", f"{PLUGIN_ID}__1.1.0.whl"]
+
+
+async def test_auto_update_waits_for_a_running_job(env):
+    svc = await ready(env, self_auto=False)
+    svc._job_busy = True
+    await svc._auto_update()
+    assert installs(env) == [] and svc._auto_pending      # retried on a later poll
+    assert not await via_poll(svc)                         # still busy: not started
+    svc._job_busy = False
+    assert await via_poll(svc)
+    assert len(installs(env)) == 2
+
+
+async def test_user_job_during_auto_run_is_refused_and_visible(env):
+    """The page sees job_busy for the whole automatic job, so it can lock its buttons."""
+    svc = await ready(env, self_auto=False)
+    env.wheels.gate = threading.Event()
+    task = asyncio.create_task(svc._auto_update())
+    try:
+        await asyncio.to_thread(env.wheels.started.wait, 5)
+        assert env.read("runtime.json")["job_busy"] is True
+        msg = err(await run(svc, env, "install", plugin_id="other.x", replace=True))
+        assert msg == "another install or update is running"
+    finally:
+        env.wheels.gate.set()
+    await task
+
+
+async def test_auto_update_runs_only_after_a_successful_fetch_or_check(env):
+    auto_env(env, self_auto=False)
+    svc = env.service()
+    svc._auto_pending = False
+    env.clients[-1].fail = CatalogueError("catalogue fetch failed: HTTP 500")
+    await svc._refresh_if_due()
+    assert not svc._auto_pending
+    env.clients[-1].fail = None
+    env.clock.advance(BACKOFF_START_S)
+    await svc._refresh_if_due()
+    assert svc._auto_pending
+    svc._auto_pending = False
+    env.github.fail = ReleaseError("GitHub release check failed: HTTP 500")
+    await svc._self_check_if_due()
+    assert not svc._auto_pending
+
+
+async def test_switching_a_toggle_on_runs_once(env):
+    auto_env(env, self_auto=False, plugins_auto=False)
+    svc = env.service()
+    await svc._refresh_if_due()
+    svc._auto_pending = False
+    env.write_config(auto_update_plugins=True, **BOUND)
+    assert await via_poll(svc)
+    assert len(installs(env)) == 2
+
+
+async def test_auto_self_update_waits_for_running_commands(env):
+    """The hand-off restart of an automatic self-update lets a running enable finish."""
+    svc = await ready(env, plugins_auto=False)
+    env.manager.rows["other.x"]["enabled"] = False
+    started, release = threading.Event(), threading.Event()
+
+    def slow_enable(pid):
+        started.set()
+        release.wait(5)
+
+    env.manager.hooks["enable"] = slow_enable
+    cmd_task = asyncio.create_task(run(svc, env, "enable", plugin_id="other.x"))
+    await asyncio.to_thread(started.wait, 5)
+    auto_task = asyncio.create_task(svc._auto_update())
+    for _ in range(200):
+        await asyncio.sleep(0.01)
+        if svc._job and svc._job["stage"] == "restarting":
+            break
+    await asyncio.sleep(0.1)
+    assert ("restart", PLUGIN_ID) not in env.manager.calls   # still waiting for the enable
+    release.set()
+    ok(await cmd_task)
+    await auto_task
+    ops = [c for c in env.manager.calls if c[0] in ("enable", "restart")]
+    assert ops == [("enable", "other.x"), ("restart", PLUGIN_ID)]
+
+
+async def test_auto_self_update_wait_is_bounded(env, monkeypatch):
+    monkeypatch.setattr(service_mod, "HANDOFF_WAIT_S", 0.2)
+    svc = await ready(env, plugins_auto=False)
+    svc._cmds_running = 1                     # a command that never finishes
+    await asyncio.wait_for(svc._auto_update(), 5)
+    assert ("restart", PLUGIN_ID) in env.manager.calls
+
+
+async def test_last_self_update_is_reported_after_restart(env, monkeypatch):
+    svc = await ready(env, plugins_auto=False)
+    await svc._auto_update()
+    rec = env.read("selfupdate.json")
+    assert (rec["from"], rec["to"], rec["auto"]) == ("1.0.0", "1.1.0", True)
+    assert svc.runtime_payload()["self"]["last_update"] is None   # still the old process
+    monkeypatch.setattr(service_mod, "__version__", "1.1.0")
+    me = env.service().runtime_payload()["self"]
+    assert me["last_update"] == {"from": "1.0.0", "to": "1.1.0", "auto": True, "at": T0}
+    monkeypatch.setattr(service_mod, "__version__", "1.2.0")       # a later manual upload
+    assert env.service().runtime_payload()["self"]["last_update"] is None
+
+
+async def test_manual_self_update_records_it_too(env, monkeypatch):
+    self_update_env(env)
+    svc = env.service()
+    ok(await run(svc, env, "update", plugin_id=PLUGIN_ID))
+    assert env.read("selfupdate.json")["auto"] is False
+
+
+async def test_auto_update_run_loop(env):
+    """End to end through run(): fetch → auto run, plugins then self."""
+    auto_env(env)
+    svc = env.service()
+    task = asyncio.create_task(svc.run())
+    try:
+        for _ in range(300):
+            await asyncio.sleep(0.01)
+            if ("restart", PLUGIN_ID) in env.manager.calls:
+                break
+    finally:
+        svc.stop()
+        await asyncio.wait_for(task, 5)
+    assert installs(env) == ["acme.off__2.0.0.whl", "acme.thing__1.2.0.whl",
+                             f"{PLUGIN_ID}__1.1.0.whl"]
 
 
 # ------------------------------------------------------ enable/disable/rm ----
@@ -1159,8 +1729,15 @@ async def test_manager_unreachable(env):
 def test_runtime_shape(env):
     rt = env.service().runtime_payload()
     assert set(rt) == {"version", "updated_at", "catalogue", "self", "installed", "manager",
-                       "job", "mailbox"}
-    assert rt["self"] == {"id": PLUGIN_ID, "version": rt["version"]}
+                       "job", "job_busy", "mailbox"}
+    assert rt["self"] == {"id": PLUGIN_ID, "version": rt["version"],
+                          "repository": SELF_REPOSITORY, "latest": None,
+                          "update_available": False, "checked_at": None, "error": None,
+                          "auto_update_self": False, "auto_update_plugins": False,
+                          "auto_update_plugins_paused": False,
+                          "auto_update_plugins_paused_why": None, "released_at": None,
+                          "auto_install_at": None, "last_update": None}
+    assert rt["job_busy"] is False
     assert set(rt["catalogue"]) == {"url", "source", "kind", "default_url", "fetched_at",
                                     "error", "warnings", "plugins"}
     assert rt["job"] is None
@@ -1538,3 +2115,219 @@ async def test_take_over_of_an_older_install_is_still_allowed(env):
     await svc._refresh_list()
     assert env.read("runtime.json")["installed"][0]["catalogue_older"] is False
     ok(await run(svc, env, "install", plugin_id="acme.thing", replace=True))
+
+
+# ------------------------------------------------- 24 h delay for self (S7) ----
+
+
+async def test_auto_self_update_waits_24h_after_publishing(env):
+    auto_env(env, plugins_auto=False)
+    env.github.released_at = T0 - 3600                  # published an hour ago
+    svc = env.service()
+    await svc._self_check_if_due()
+    svc._next_refresh = float("inf")
+    await via_poll(svc)
+    assert installs(env) == []
+    me = svc.runtime_payload()["self"]
+    assert me["update_available"] is True
+    assert me["auto_install_at"] == T0 - 3600 + 86400 == svc._auto_retry_at
+    svc._self_next = float("inf")
+    env.clock.advance(86400 - 3600 - 1)
+    assert not await via_poll(svc)                       # 1 s short of 24 h
+    assert installs(env) == []
+    env.clock.advance(1)
+    assert await via_poll(svc)                           # at 24 h it installs by itself
+    assert installs(env) == [f"{PLUGIN_ID}__1.1.0.whl"]
+
+
+@pytest.mark.parametrize("published", [None])
+async def test_auto_self_update_never_without_released_at(env, published):
+    auto_env(env, plugins_auto=False)
+    env.github.released_at = published
+    svc = env.service()
+    await svc._self_check_if_due()
+    await via_poll(svc)
+    env.clock.advance(30 * 86400)
+    svc._self_next = svc._next_refresh = float("inf")
+    await svc._auto_update()
+    assert installs(env) == []
+    me = svc.runtime_payload()["self"]
+    assert me["update_available"] is True and me["auto_install_at"] is None
+    assert svc._auto_retry_at is None
+
+
+async def test_manual_update_ignores_the_delay(env):
+    self_update_env(env)
+    env.github.released_at = T0 - 60                     # a minute old
+    svc = env.service()
+    assert ok(await run(svc, env, "update", plugin_id=PLUGIN_ID))["to"] == "1.1.0"
+    assert installs(env) == [f"{PLUGIN_ID}__1.1.0.whl"]
+
+
+# ------------------------------------------------- release-check spacing (S2) ----
+
+
+async def test_update_command_respects_the_shared_check_spacing(env):
+    """While GitHub fails, repeated Update presses don't each ask GitHub: one request per
+    60 s across every caller, and none during the failure backoff."""
+    self_update_env(env)
+    svc = env.service()
+    env.github.fail = ReleaseError("GitHub release check failed: HTTP 503")
+    await svc._self_check_if_due()                               # scheduled: fails
+    assert len(env.github.calls) == 1
+    for _ in range(3):
+        assert "HTTP 503" in err(await run(svc, env, "update", plugin_id=PLUGIN_ID))
+        ok(await run(svc, env, "check_update"))      # within 60 s: the last answer
+    assert len(env.github.calls) == 1                            # all within 60 s
+    env.clock.advance(MIN_FORCED_REFRESH_S)
+    err(await run(svc, env, "update", plugin_id=PLUGIN_ID))
+    assert len(env.github.calls) == 1                            # still in the backoff
+    assert "HTTP 503" in err(await run(svc, env, "check_update"))   # Check now may ask
+    assert len(env.github.calls) == 2
+    env.github.fail = None
+    env.clock.advance(2 * BACKOFF_START_S)                       # backoff over
+    assert ok(await run(svc, env, "update", plugin_id=PLUGIN_ID))["to"] == "1.1.0"
+    assert len(env.github.calls) == 3
+
+
+async def test_update_uses_a_recent_answer_without_asking_again(env):
+    self_update_env(env)
+    svc = env.service()
+    await svc._self_check_if_due()
+    env.clock.advance(service_mod.CACHE_TTL_S - 1)
+    ok(await run(svc, env, "update", plugin_id=PLUGIN_ID))
+    assert len(env.github.calls) == 1
+
+
+async def test_concurrent_checks_ask_github_once(env):
+    svc = env.service()
+    env.github.release = self_release()
+    gate = threading.Event()
+    real = env.github.__call__
+
+    def slow(current):
+        gate.wait(5)
+        return real(current)
+
+    svc._self_check = slow
+    first = asyncio.create_task(svc._self_check_if_due())
+    await asyncio.sleep(0.05)
+    second = asyncio.create_task(svc._self_check_if_due())
+    third = asyncio.create_task(svc._cmd_check_update())
+    await asyncio.sleep(0.05)
+    gate.set()
+    await asyncio.gather(first, second, third)
+    assert len(env.github.calls) == 1
+
+
+# ------------------------------------------------ second review (rev 3 fixes) ----
+
+
+async def test_due_retry_with_a_failing_list_does_not_loop(env):
+    """The reviewer's repro: a retry comes due while manager.list() fails. The run must
+    not repeat on every 2 s poll; the next try is AUTO_LIST_RETRY_S later."""
+    svc = await ready(env, self_auto=False)
+    env.client.next = Cat((entry("acme.thing", "1.2.0", "acme/thing"),))
+    await svc._cmd_refresh()
+    env.wheels.download_error = DownloadError("x")
+    await via_poll(svc)
+    svc._next_refresh = svc._self_next = float("inf")
+    assert svc._auto_failed
+    env.clock.advance(3600)
+    calls = {"n": 0}
+
+    def down():
+        calls["n"] += 1
+        raise ManagerError("down")
+
+    env.manager.list = down
+    assert await via_poll(svc)
+    assert svc._auto_retry_at == env.clock.t + service_mod.AUTO_LIST_RETRY_S
+    runs = 0
+    for _ in range(5):
+        env.clock.advance(2)
+        runs += await via_poll(svc)
+    assert runs == 0 and calls["n"] == 1
+    assert svc._auto_failed                              # the retry is still owed
+
+
+@pytest.mark.parametrize("why", ["no catalogue", "row missing"])
+# "row missing": the plugin's row is absent from one list while its installed.json record
+# stays (a record made while that list was in flight survives it).
+async def test_due_retry_kept_when_the_plugin_could_not_be_evaluated(env, why):
+    svc = await ready(env, self_auto=False)
+    env.client.next = Cat((entry("acme.thing", "1.2.0", "acme/thing"),))
+    await svc._cmd_refresh()
+    env.wheels.download_error = DownloadError("x")
+    await via_poll(svc)
+    env.wheels.download_error = DownloadError("x")
+    env.clock.advance(3600)
+    await svc._auto_update()                             # second failure: step 2 (6 h)
+    assert svc._auto_failed[("acme.thing", "1.2.0")][0] == 2
+    env.wheels.download_error = None
+    svc._next_refresh = svc._self_next = float("inf")
+    env.clock.advance(6 * 3600)
+    if why == "no catalogue":
+        env.client.cached = None
+    else:
+        row_ = env.manager.rows.pop("acme.thing")
+        svc._record_seqs["acme.thing"] = svc._record_seq + 1   # recorded "during" the list
+    await svc._auto_update()
+    assert svc._auto_failed[("acme.thing", "1.2.0")][0] == 2   # kept, with its step
+    assert installs(env) == []
+    if why == "no catalogue":
+        env.client.cached = env.client.next
+    else:
+        env.manager.rows["acme.thing"] = row_
+    env.clock.advance(service_mod.AUTO_LIST_RETRY_S)
+    assert await via_poll(svc)
+    assert installs(env) == ["acme.thing__1.2.0.whl"] and svc._auto_failed == {}
+
+
+async def test_due_retry_dropped_when_no_longer_offered(env):
+    svc = await ready(env, self_auto=False)
+    env.client.next = Cat((entry("acme.thing", "1.2.0", "acme/thing"),))
+    await svc._cmd_refresh()
+    env.wheels.download_error = DownloadError("x")
+    await via_poll(svc)
+    env.client.next = Cat((entry("acme.thing", "1.0.0", "acme/thing"),))   # pulled
+    env.clock.advance(3600)
+    await svc._cmd_refresh()
+    await svc._auto_update()
+    assert svc._auto_failed == {} and svc._auto_retry_at is None
+
+
+async def test_due_retry_dropped_when_the_plugin_leaves_the_catalogue(env):
+    svc = await ready(env, self_auto=False)
+    env.client.next = Cat((entry("acme.thing", "1.2.0", "acme/thing"),))
+    await svc._cmd_refresh()
+    env.wheels.download_error = DownloadError("x")
+    await via_poll(svc)
+    env.client.next = Cat(())
+    env.clock.advance(3600)
+    await svc._cmd_refresh()
+    await svc._auto_update()
+    assert svc._auto_failed == {} and svc._auto_retry_at is None
+
+
+async def test_unbound_plugin_toggle_says_so(env, caplog):
+    env.write_config(auto_update_plugins=True)          # a config from before the binding
+    with caplog.at_level("WARNING"):
+        me = env.service().runtime_payload()["self"]
+    assert (me["auto_update_plugins"], me["auto_update_plugins_paused"],
+            me["auto_update_plugins_paused_why"]) == (False, True, "unbound")
+    assert "until they are turned on again" in caplog.text
+    env.write_config(auto_update_plugins=True, auto_update_plugins_source=OTHER_URL)
+    me = env.service().runtime_payload()["self"]
+    assert me["auto_update_plugins_paused_why"] == "source_changed"
+
+
+async def test_self_auto_update_gate_uses_released_at(env):
+    """S7: the delay counts from the latest of publishing and the assets' uploads."""
+    auto_env(env, plugins_auto=False)
+    env.github.released_at = T0 - 3600                  # e.g. the wheel replaced an hour ago
+    svc = env.service()
+    await svc._self_check_if_due()
+    await via_poll(svc)
+    assert installs(env) == []
+    assert svc.runtime_payload()["self"]["auto_install_at"] == T0 - 3600 + 86400
