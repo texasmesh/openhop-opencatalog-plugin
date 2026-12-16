@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.2
+
+### Changed
+
+- A plugin openCatalog installed from github.com/zfouts keeps getting updates when its catalogue entry moves to the same repository under [github.com/texasmesh](https://github.com/texasmesh) (the repos are being transferred). After the first such update openCatalog records the texasmesh repository. Any other change of repository is still refused, including texasmesh back to zfouts.
+
 ## 1.2.1
 
 ### Changed

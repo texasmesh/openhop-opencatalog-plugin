@@ -898,6 +898,40 @@ async def test_update_repository_mismatch(env):
     assert env.manager.ops() == [] and not env.wheels.made
 
 
+async def test_update_across_repo_move_records_new_repository(env):
+    """zfouts/<repo> -> texasmesh/<repo> (a GitHub transfer) keeps updating; the record
+    then names texasmesh/, so later checks are exact again."""
+    managed(env, repo="zfouts/openhop-openbot-plugin")
+    env.manager.rows["acme.thing"] = row("acme.thing", "1.0.0", enabled=True)
+    env.catalogue = Cat((entry(version="1.2.0", repo="texasmesh/openhop-openbot-plugin"),))
+    svc = env.service()
+    await svc._refresh_if_due()
+    await svc._refresh_installed()
+    (r,) = svc.runtime_payload()["installed"]
+    assert r["update_available"] is True and r["managed"] is True
+    res = await run(svc, env, "update", plugin_id="acme.thing")
+    assert ok(res) == {"plugin_id": "acme.thing", "from": "1.0.0", "to": "1.2.0"}
+    rec = env.read("installed.json")["plugins"]["acme.thing"]
+    assert (rec["repository"], rec["version"]) == ("texasmesh/openhop-openbot-plugin", "1.2.0")
+
+
+@pytest.mark.parametrize("installed,catalogue", [
+    ("texasmesh/openhop-openbot-plugin", "zfouts/openhop-openbot-plugin"),   # reverse
+    ("zfouts/openhop-openbot-plugin", "texasmesh/openhop-advisor-plugin"),   # other name
+    ("zfouts/openhop-openbot-plugin", "evil/openhop-openbot-plugin"),        # other owner
+    ("zfouts/openhop-openbot-plugin", "TexasMesh/openhop-openbot-plugin"),   # exact, as ever
+    ("Zfouts/openhop-openbot-plugin", "texasmesh/openhop-openbot-plugin"),
+])
+async def test_update_across_other_moves_refused(env, installed, catalogue):
+    managed(env, repo=installed)
+    env.manager.rows["acme.thing"] = row("acme.thing", "1.0.0")
+    env.catalogue = Cat((entry(version="2.0.0", repo=catalogue),))
+    svc = env.service()
+    assert "repository" in err(await run(svc, env, "update", plugin_id="acme.thing"))
+    assert env.manager.ops() == [] and not env.wheels.made
+    assert env.read("installed.json")["plugins"]["acme.thing"]["repository"] == installed
+
+
 @pytest.mark.parametrize("cat_version", ["1.0.0", "0.9.0", "1.0.0.post0.dev1", "1.0"])
 async def test_update_downgrade_or_equal_refused(env, cat_version):
     managed(env)
@@ -1424,6 +1458,25 @@ async def test_auto_update_skips_repository_change_and_equal_versions(env):
     await svc._refresh_if_due()
     await svc._auto_update()
     assert installs(env) == []
+
+
+@pytest.mark.parametrize("catalogue_repo,taken", [
+    ("texasmesh/thing", True),
+    ("texasmesh/other", False),
+    ("evil/thing", False),
+])
+async def test_auto_update_across_repo_move(env, catalogue_repo, taken):
+    auto_env(env, self_auto=False)
+    data = env.read("installed.json")
+    data["plugins"]["acme.thing"]["repository"] = "zfouts/thing"
+    (env.dir / "installed.json").write_text(json.dumps(data))
+    env.catalogue = Cat((entry("acme.thing", "1.2.0", catalogue_repo),))
+    svc = env.service()
+    await svc._refresh_if_due()
+    await svc._auto_update()
+    assert installs(env) == (["acme.thing__1.2.0.whl"] if taken else [])
+    rec = env.read("installed.json")["plugins"]["acme.thing"]
+    assert rec["repository"] == (catalogue_repo if taken else "zfouts/thing")
 
 
 @pytest.mark.parametrize("installed,offered,taken", [

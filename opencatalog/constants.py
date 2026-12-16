@@ -15,6 +15,11 @@ SELF_REPOSITORIES: tuple[str, ...] = (
 # The canonical name: the release-list URL and the page. The texasmesh repo does not exist
 # until the transfer; after it GitHub redirects this name's API URL (same origin, S2).
 SELF_REPOSITORY = SELF_REPOSITORIES[0]
+# A managed plugin's repository moved by a GitHub transfer (2026-12; names unchanged, and
+# GitHub redirects the old names): old owner -> new owner. A plugin installed from
+# zfouts/<repo> keeps updating when its catalogue entry moves to texasmesh/<repo>; never
+# the reverse, never another repo name or owner pair (catalogue.same_source).
+MOVED_OWNERS: dict[str, str] = {"zfouts": "texasmesh"}
 DEFAULT_CATALOGUE_URL = "https://raw.githubusercontent.com/zfouts/opencatalog/main/catalogue.json"
 USER_AGENT = "openhop-opencatalog"
 

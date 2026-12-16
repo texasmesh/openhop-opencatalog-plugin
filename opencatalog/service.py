@@ -19,7 +19,7 @@ from typing import Any, Callable, Optional
 from packaging.version import InvalidVersion, Version
 
 from . import __version__, catalogue, net, selfupdate, wheel
-from .catalogue import CatalogueClient
+from .catalogue import CatalogueClient, same_source
 from .constants import (
     AUTO_LIST_RETRY_S,
     AUTO_RETRY_STEPS_S,
@@ -775,7 +775,7 @@ class Service:
     @staticmethod
     def _auto_offer(e, record: dict[str, Any], row: dict[str, Any]) -> Optional[str]:
         """The version to update a managed plugin to automatically, or None (S5)."""
-        if e.repository != record.get("repository"):
+        if not same_source(record.get("repository"), e.repository):
             return None   # _cmd_update refuses it too; not worth a failed job
         current = _version_of(row)
         try:
@@ -1021,7 +1021,9 @@ class Service:
         if record is None:
             raise OpenCatalogError(f"{plugin_id} is not managed by openCatalog")
         client, entry = await self._lookup(plugin_id)
-        if entry.repository != record.get("repository"):
+        # Across a repo move (MOVED_OWNERS) the update records the new repository, so
+        # later checks are exact again.
+        if not same_source(record.get("repository"), entry.repository):
             raise OpenCatalogError(
                 f"{plugin_id}: the catalogue repository differs from the one it was "
                 "installed from")

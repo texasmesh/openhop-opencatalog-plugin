@@ -256,6 +256,11 @@ honor them.
   Nothing installs or updates without a command, unless the operator turned on an
   automatic update (S5).
 - M4: update: managed + same repository + strictly greater version (§ above).
+  "Same repository" (`catalogue.same_source`, 1.2.2): equal, exactly as before, or the
+  same repo name moved by a GitHub transfer from an owner in `MOVED_OWNERS` to its new
+  owner (`zfouts/<repo>` -> `texasmesh/<repo>` only; never the reverse, another repo name
+  or another owner pair). Such an update records the new repository in installed.json,
+  so later checks are exact again.
 - M5: one job at a time; mailbox `results` keeps the last 50.
 
 **UI**
@@ -435,7 +440,7 @@ GitHub releases. Managed plugins keep updating from the version the catalogue pi
     (below) or a waiting openCatalog release (S7) comes due; never on a plain loop tick.
   - Plugins first, sorted by id, then openCatalog last (its restart ends the run).
   - Plugins: only ids in installed.json (managed), present in the manager's list, whose
-    catalogue entry has the recorded repository and a strictly newer PEP 440 version with no
+    catalogue entry has the recorded repository (M4's `same_source`) and a strictly newer PEP 440 version with no
     pre-release, dev or local part (unless the installed version already has one); never
     an unmanaged plugin, never a take-over. If the plugin list can't be read, the plugin
     step is skipped and the run is tried again in 60 s (`AUTO_LIST_RETRY_S`); turning the
