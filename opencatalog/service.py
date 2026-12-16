@@ -90,6 +90,15 @@ def _newer(candidate: str, current: str) -> bool:
     return Version(candidate) > Version(current)
 
 
+def _older_than_installed(candidate: str, installed: str) -> bool:
+    """True when installing ``candidate`` over ``installed`` would not move forward:
+    it is older, or the two can't be compared under PEP 440. Equal is fine."""
+    try:
+        return Version(candidate) < Version(installed)
+    except InvalidVersion:
+        return candidate.strip() != installed.strip()
+
+
 def _version_of(row: dict[str, Any]) -> str:
     return str(row.get("version") or "").strip()
 
@@ -613,7 +622,15 @@ class Service:
             raise OpenCatalogError(
                 f"{plugin_id} is already installed and not managed by openCatalog")
         # Take over (DESIGN rev 2): adopt identical code, else uninstall (data kept) and
-        # reinstall from the catalogue, enabling it only if it was enabled.
+        # reinstall from the catalogue, enabling it only if it was enabled. Never to an
+        # older release: a plugin's own updater may be ahead of the catalogue, or GitHub's
+        # cache may still serve the catalogue from before a release.
+        if _older_than_installed(entry.version, _version_of(row)):
+            raise OpenCatalogError(
+                f"{plugin_id}: the catalogue lists {_short(entry.version)}, older than the "
+                f"installed {_short(_version_of(row))}; openCatalog won't downgrade it. "
+                "Refresh the catalogue, or take it over once the catalogue lists this "
+                "version or newer")
         if _version_of(row) == entry.version:
             sha = await asyncio.to_thread(self._stored_wheel_sha, plugin_id)
             if sha == entry.sha256:
@@ -987,12 +1004,14 @@ class Service:
             name = _known_name(r) or (getattr(entry, "name", "") if entry is not None else "")
             adoptable = (entry is not None and not managed and version.strip() == entry.version
                          and self._wheel_sha.get(pid) == entry.sha256)
+            older = (entry is not None and not managed
+                     and _older_than_installed(entry.version, version))
             rows.append({"id": pid, "name": str(name or r.get("name") or pid),
                          "version": version, "enabled": bool(r.get("enabled")),
                          "state": str(r.get("state") or "").lower(),
                          "catalogue_version": entry.version if entry is not None else None,
                          "update_available": update, "managed": managed,
-                         "adoptable": adoptable})
+                         "adoptable": adoptable, "catalogue_older": older})
         return rows
 
     def runtime_payload(self) -> dict[str, Any]:

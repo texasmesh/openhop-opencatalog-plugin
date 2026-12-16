@@ -305,6 +305,7 @@ function primaryAction(vk, id, name, p, e) {
   const k = vk + '-act-' + id;
   if (!p) return e ? btn('Install', 'accent', () => run('install', { plugin_id: id }, id), k, 'Install ' + name) : null;
   if (isUpdatable(p)) return btn('Update', 'primary', () => run('update', { plugin_id: id }, id), k, 'Update ' + name + (targetOf(p, e) ? ' to ' + targetOf(p, e) : ''));
+  if (p.managed !== true && p.catalogue_older === true) return h('span', { class: 'spill off', text: 'Newer than catalogue', title: 'The installed ' + str(p.version, 40) + ' is newer than the catalogue\'s ' + targetOf(p, e) + ', so openCatalog will not reinstall it. Refresh the catalogue, or wait until it lists this version.' });
   if (p.managed !== true) return e ? btn('Manage', 'accent', () => askManage(e, p.adoptable === true), k, 'Manage ' + name + ' with openCatalog') : null;
   if (p.enabled !== true) return btn('Enable', 'accent', () => run('enable', { plugin_id: id }, id), k, 'Enable ' + name);
   return vk === 'browse' ? spill('ok', 'Installed') : null;

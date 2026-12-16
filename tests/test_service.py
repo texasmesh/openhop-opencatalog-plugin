@@ -1136,9 +1136,11 @@ async def test_installed_rows_merge(env):
     assert rows["acme.thing"] == {"id": "acme.thing", "name": "acme.thing", "version": "1.0.0",
                                   "enabled": True, "state": "running",
                                   "catalogue_version": "1.10.0", "update_available": True,
-                                  "managed": True, "adoptable": False}
+                                  "managed": True, "adoptable": False,
+                                  "catalogue_older": False}
     assert rows["acme.two"]["update_available"] is False
     assert rows["acme.two"]["managed"] is False
+    assert rows["acme.two"]["catalogue_older"] is True
     assert rows["local.only"]["catalogue_version"] is None
 
 
@@ -1512,3 +1514,27 @@ def test_own_record_never_dropped(env):
     asyncio.run(svc._refresh_list())
     assert PLUGIN_ID in env.read("installed.json")["plugins"]
 
+
+
+@pytest.mark.parametrize("installed", ["1.1.0", "2.0.0", "1.0.0+edge.3", "not-a-version"])
+async def test_take_over_never_installs_an_older_or_uncomparable_version(env, installed):
+    """A plugin updated some other way (its own updater) must not be downgraded to
+    an older catalogue entry, e.g. one GitHub's cache still served after a release."""
+    env.manager.rows["acme.thing"] = row("acme.thing", installed)
+    svc = env.service()
+    await svc._refresh_if_due()
+    await svc._refresh_list()
+    (r,) = env.read("runtime.json")["installed"]
+    assert r["catalogue_older"] is True and r["adoptable"] is False
+    msg = err(await run(svc, env, "install", plugin_id="acme.thing", replace=True))
+    assert "1.0.0" in msg and "older" in msg
+    assert env.manager.ops() == [] and not env.wheels.made
+
+
+async def test_take_over_of_an_older_install_is_still_allowed(env):
+    env.manager.rows["acme.thing"] = row("acme.thing", "0.9.0")
+    svc = env.service()
+    await svc._refresh_if_due()
+    await svc._refresh_list()
+    assert env.read("runtime.json")["installed"][0]["catalogue_older"] is False
+    ok(await run(svc, env, "install", plugin_id="acme.thing", replace=True))

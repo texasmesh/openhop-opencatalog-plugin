@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1
+
+### Fixed
+
+- **Manage no longer downgrades a plugin.** Taking over a plugin installed some other way reinstalled whatever version the catalogue listed, even an older one. A plugin that updates itself (OpenBot) could be ahead of the catalogue, or GitHub's cache could still serve the catalogue from before a release, so Manage could put an older version in place. Now openCatalog refuses, and the row says **Newer than catalogue** instead of offering **Manage**.
+
 ## 1.1.0
 
 - **About tab:** version, licence, what leaves the repeater, attribution and the software bill of materials (SBOM).
