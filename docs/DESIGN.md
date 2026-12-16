@@ -309,10 +309,16 @@ The `install` action with `replace: true` on an installed plugin that openCatalo
   briefly. Result: `{"plugin_id", "version", "adopted": false}`. If the install fails
   after the uninstall, the error says the plugin was removed but its data kept, and that
   pressing Install again restores it.
+- **Refused** (1.1.1) when the catalogue's version is older than the installed one, or
+  the two can't be compared under PEP 440: a plugin's own updater may be ahead of the
+  catalogue, or GitHub's cache may still serve the catalogue from before a release.
+  Nothing is downloaded or removed.
 
 runtime.json `installed[]` rows gain `adoptable: bool` (true exactly when the Adopt
 condition holds; computed by the service, with the hash cached by (path, size, mtime)).
-They also gain `name` from the catalogue when openHop's is missing.
+They also gain `name` from the catalogue when openHop's is missing, and
+`catalogue_older: bool` (1.1.1): unmanaged, and take-over is refused as above. The page
+shows "Newer than catalogue" instead of Manage.
 
 ### Jobs
 
