@@ -690,7 +690,7 @@ def test_sha256_file(tmp_path):
 
 # --- GitHub release API and .sha256 assets (S2, S3) -----------------------------------
 
-API_URL = "https://api.github.com/repos/zfouts/openhop-opencatalog-plugin/releases?per_page=30"
+API_URL = "https://api.github.com/repos/texasmesh/openhop-opencatalog-plugin/releases?per_page=30"
 SHA_URL = WHEEL_URL + ".sha256"
 
 
@@ -730,7 +730,7 @@ def test_api_json_capped():
 @pytest.mark.parametrize("location", [
     "https://evil.example/releases",
     ASSET_URL,
-    "https://github.com/zfouts/openhop-opencatalog-plugin/releases",
+    "https://github.com/texasmesh/openhop-opencatalog-plugin/releases",
 ])
 def test_api_json_cross_origin_redirect_refused(location):
     opener, handler = json_opener({API_URL: (302, location)}, start=API_URL)

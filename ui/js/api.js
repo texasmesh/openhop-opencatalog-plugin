@@ -30,7 +30,7 @@ window.addEventListener('focus', applyTheme);
 const PLUGIN_ID = 'opencatalog';
 const API_SETTINGS = '/api/plugins/settings';
 const API_RUNTIME = '/api/plugins/runtime';
-const DEFAULT_CATALOGUE = 'https://raw.githubusercontent.com/zfouts/opencatalog/main/catalogue.json';
+const DEFAULT_CATALOGUE = 'https://raw.githubusercontent.com/texasmesh/opencatalog/main/catalogue.json';
 const LOGO_HOSTS = ['raw.githubusercontent.com', 'github.com', 'avatars.githubusercontent.com', 'user-images.githubusercontent.com'];
 const ID_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const REPO_RE = /^[A-Za-z0-9._-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;

@@ -17,9 +17,14 @@ from opencatalog.catalogue import (
     CatalogueSource,
     parse_catalogue,
     resolve_catalogue_source,
+    same_catalogue_url,
     validate_wheel_url,
 )
-from opencatalog.constants import DEFAULT_CATALOGUE_URL, MAX_CATALOGUE_WARNINGS
+from opencatalog.constants import (
+    DEFAULT_CATALOGUE_URL,
+    LEGACY_DEFAULT_CATALOGUE_URL,
+    MAX_CATALOGUE_WARNINGS,
+)
 from opencatalog.errors import CatalogueError
 
 URL = "https://raw.githubusercontent.com/zfouts/opencatalog/main/catalogue.json"
@@ -118,8 +123,8 @@ def test_strings_are_stripped():
     assert (e.id, e.name, e.version) == ("openhop.openbot", "OpenBot", "2.1.0")
 
 
-@pytest.mark.parametrize("repo", ["zfouts/openhop-opencatalog-plugin",
-                                  "texasmesh/openhop-opencatalog-plugin"])
+@pytest.mark.parametrize("repo", ["texasmesh/openhop-opencatalog-plugin",
+                                  "zfouts/openhop-opencatalog-plugin"])
 def test_self_entry_with_own_repository_kept(repo):
     c = parse(other(1, id="opencatalog", repository=repo,
                     wheel_url=f"https://github.com/{repo}/releases/download/v1.0.0/"
@@ -295,7 +300,7 @@ def test_warning_omits_invalid_id():
 def test_self_id_from_other_repository_dropped():
     c = parse(other(1, id="opencatalog"))
     assert c.plugins == ()
-    assert "opencatalog must come from zfouts/openhop-opencatalog-plugin" in c.warnings[0]
+    assert "opencatalog must come from texasmesh/openhop-opencatalog-plugin" in c.warnings[0]
 
 
 @pytest.mark.parametrize("repo", ["evil/openhop-opencatalog-plugin", "texasmesh/other",
@@ -305,8 +310,8 @@ def test_self_id_from_lookalike_repository_dropped(repo):
                     wheel_url=f"https://github.com/{repo}/releases/download/v1.0.0/"
                               "openhop_opencatalog_plugin-1.0.0-py3-none-any.whl"))
     assert c.plugins == ()
-    assert ("opencatalog must come from zfouts/openhop-opencatalog-plugin or "
-            "texasmesh/openhop-opencatalog-plugin") in c.warnings[0]
+    assert ("opencatalog must come from texasmesh/openhop-opencatalog-plugin or "
+            "zfouts/openhop-opencatalog-plugin") in c.warnings[0]
 
 
 # --- duplicates ---------------------------------------------------------------------
@@ -634,13 +639,62 @@ RAW = "https://raw.githubusercontent.com"
     {"catalogue_url": "", "catalogue_repo": "", "catalogue_ref": ""},
     {"catalogue_url": None, "catalogue_repo": None, "catalogue_ref": None},
     {"catalogue_url": 5, "catalogue_repo": ["x"], "catalogue_ref": {}},
-    {"catalogue_url": "   ", "catalogue_repo": " zfouts/opencatalog ", "catalogue_ref": "main"},
+    {"catalogue_url": "   ", "catalogue_repo": " texasmesh/opencatalog ", "catalogue_ref": "main"},
+    # The default before the move, as 1.2.2 and older saved it: the same repo, moved.
+    {"catalogue_url": "", "catalogue_repo": "zfouts/opencatalog", "catalogue_ref": "main"},
+    {"catalogue_repo": " zfouts/opencatalog ", "catalogue_ref": " main "},
+    {"catalogue_repo": "zfouts/opencatalog"},
 ])
 def test_resolve_default(config):
     src = resolve_catalogue_source(config)
-    assert src == CatalogueSource(url=f"{RAW}/zfouts/opencatalog/main/catalogue.json",
-                                  source="zfouts/opencatalog@main", kind="default")
+    assert src == CatalogueSource(url=f"{RAW}/texasmesh/opencatalog/main/catalogue.json",
+                                  source="texasmesh/opencatalog@main", kind="default")
     assert src.url == DEFAULT_CATALOGUE_URL
+
+
+@pytest.mark.parametrize("config, source", [
+    ({"catalogue_repo": "zfouts/opencatalog", "catalogue_ref": "dev"}, "zfouts/opencatalog@dev"),
+    ({"catalogue_repo": "Zfouts/opencatalog"}, "Zfouts/opencatalog@main"),
+    ({"catalogue_repo": "zfouts/OpenCatalog"}, "zfouts/OpenCatalog@main"),
+    ({"catalogue_repo": "zfouts/opencatalog-fork"}, "zfouts/opencatalog-fork@main"),
+    ({"catalogue_repo": "texasmesh/opencatalog", "catalogue_ref": "dev"},
+     "texasmesh/opencatalog@dev"),
+])
+def test_resolve_legacy_default_is_exact(config, source):
+    """Only zfouts/opencatalog on main is the old default; anything near it is custom and
+    fetched as configured (GitHub redirects the old owner)."""
+    src = resolve_catalogue_source(config)
+    repo, ref = source.split("@")
+    assert src == CatalogueSource(url=f"{RAW}/{repo}/{ref}/catalogue.json", source=source,
+                                  kind="repo")
+
+
+def test_resolve_legacy_default_url_override_is_never_rewritten():
+    src = resolve_catalogue_source({"catalogue_url": LEGACY_DEFAULT_CATALOGUE_URL})
+    assert src == CatalogueSource(url=LEGACY_DEFAULT_CATALOGUE_URL,
+                                  source=LEGACY_DEFAULT_CATALOGUE_URL, kind="url")
+
+
+@pytest.mark.parametrize("bound, url, same", [
+    (DEFAULT_CATALOGUE_URL, DEFAULT_CATALOGUE_URL, True),
+    (LEGACY_DEFAULT_CATALOGUE_URL, DEFAULT_CATALOGUE_URL, True),           # moved default
+    (LEGACY_DEFAULT_CATALOGUE_URL, LEGACY_DEFAULT_CATALOGUE_URL, True),    # URL override
+    ("https://example.com/c.json", "https://example.com/c.json", True),
+    (DEFAULT_CATALOGUE_URL, LEGACY_DEFAULT_CATALOGUE_URL, False),          # never the reverse
+    (LEGACY_DEFAULT_CATALOGUE_URL, "https://example.com/c.json", False),
+    (f"{RAW}/zfouts/opencatalog/dev/catalogue.json", DEFAULT_CATALOGUE_URL, False),
+    (f"{RAW}/zfouts/other/main/catalogue.json", f"{RAW}/texasmesh/other/main/catalogue.json",
+     False),
+    (LEGACY_DEFAULT_CATALOGUE_URL.upper(), DEFAULT_CATALOGUE_URL, False),
+    (LEGACY_DEFAULT_CATALOGUE_URL + " ", DEFAULT_CATALOGUE_URL, False),
+    ("https://example.com/c.json", DEFAULT_CATALOGUE_URL, False),
+    ("", DEFAULT_CATALOGUE_URL, False),
+    (None, DEFAULT_CATALOGUE_URL, False),
+    (5, DEFAULT_CATALOGUE_URL, False),
+    (LEGACY_DEFAULT_CATALOGUE_URL, None, False),
+])
+def test_same_catalogue_url(bound, url, same):
+    assert same_catalogue_url(bound, url) is same
 
 
 def test_resolve_custom_repo():
@@ -651,8 +705,8 @@ def test_resolve_custom_repo():
 
 def test_resolve_custom_ref_with_slash():
     src = resolve_catalogue_source({"catalogue_ref": "release/v1"})
-    assert src.url == f"{RAW}/zfouts/opencatalog/release/v1/catalogue.json"
-    assert src.source == "zfouts/opencatalog@release/v1"
+    assert src.url == f"{RAW}/texasmesh/opencatalog/release/v1/catalogue.json"
+    assert src.source == "texasmesh/opencatalog@release/v1"
     assert src.kind == "repo"
 
 
@@ -738,7 +792,7 @@ def test_resolve_rejects_fork_reachable_refs(ref):
     "deadbeefz", "my-refs/x", "pulls",
 ])
 def test_resolve_accepts_branch_and_tag_names(ref):
-    assert resolve_catalogue_source({"catalogue_ref": ref}).source == f"zfouts/opencatalog@{ref}"
+    assert resolve_catalogue_source({"catalogue_ref": ref}).source == f"texasmesh/opencatalog@{ref}"
 
 
 def test_resolve_http_override_rejected_even_with_valid_repo():

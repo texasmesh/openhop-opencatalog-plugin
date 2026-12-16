@@ -6,7 +6,7 @@ For openHop Repeater 1.1.4 or newer, which has the Plugins page.
 
 - An openHop Repeater 1.1.4+.
 - The wheel `openhop_opencatalog_plugin-<version>-py3-none-any.whl` from the
-  [latest release](https://github.com/zfouts/openhop-opencatalog-plugin/releases).
+  [latest release](https://github.com/texasmesh/openhop-opencatalog-plugin/releases).
 - Internet from the repeater host: `raw.githubusercontent.com` for the
   catalogue and `github.com` for the plugin wheels.
 
@@ -45,7 +45,7 @@ newer version of one, it shows **Update to** and the new version number. Press i
 plugin is restarted. A version that isn't newer than the installed one is refused.
 
 openCatalog is in that list too, but it updates from its own
-[GitHub releases](https://github.com/zfouts/openhop-opencatalog-plugin/releases),
+[GitHub releases](https://github.com/texasmesh/openhop-opencatalog-plugin/releases),
 not from the catalogue. It checks for a new release every 6 hours and when you
 open the page; **Settings → Updates** shows what it found, with **Update now**
 and **Check now**. The page reconnects when the service restarts.
@@ -73,14 +73,18 @@ A catalogue is a GitHub repository with a `catalogue.json` at its root.
 Run your own to offer a private set of plugins, or to control which versions
 get installed.
 
-1. **Fork** [zfouts/opencatalog](https://github.com/zfouts/opencatalog). The fork keeps the schema, the validator and the CI workflow.
-2. **Edit `catalogue.json` through pull requests.** Add or change an entry on a branch and open a PR to `main`. The entry format and the wheel rules are in the [catalogue README](https://github.com/zfouts/opencatalog#listing-a-plugin). Every entry must be pinned: `version`, `wheel_url` and `sha256`.
+1. **Fork** [texasmesh/opencatalog](https://github.com/texasmesh/opencatalog). The fork keeps the schema, the validator and the CI workflow.
+2. **Edit `catalogue.json` through pull requests.** Add or change an entry on a branch and open a PR to `main`. The entry format and the wheel rules are in the [catalogue README](https://github.com/texasmesh/opencatalog#listing-a-plugin). Every entry must be pinned: `version`, `wheel_url` and `sha256`.
 3. **Keep the CI.** It validates every PR and rejects a bad entry, and for new or changed entries it downloads the wheel and checks its SHA-256 and manifest. openCatalog itself would only drop the bad entry with a warning.
 4. **Protect `main`:** require a pull request, require the `validate` check to pass, require review, and don't allow direct pushes or force-pushes, admins included. Whoever can write to `main` decides what your repeaters install.
 5. **Point openCatalog at it.** In openCatalog's **Settings**, set **Catalogue repository** to `your-name/your-fork` and **Branch or tag** to `main` (or another branch or tag). Save, then press **Refresh catalogue now**. The page shows a warning that plugins come from your repository, as a reminder that whoever controls it decides what this repeater can install. Use a branch or tag name: `refs/…` refs and bare commit SHAs are refused, because GitHub serves commits from forks under the parent repository's name.
 
+The catalogue and the plugins moved from github.com/zfouts to github.com/texasmesh.
+A repeater set to `zfouts/opencatalog` on `main` (the old default) uses the default catalogue,
+automatic updates included; any other `zfouts/…` setting keeps working through GitHub's redirect.
+
 Keep the `opencatalog` entry, if you list it, on repository
-`zfouts/openhop-opencatalog-plugin`. openCatalog drops an entry for itself
+`texasmesh/openhop-opencatalog-plugin`. openCatalog drops an entry for itself
 with any other repository, so it can't be redirected to a different source.
 
 GitHub's `raw.githubusercontent.com` caches files, so a merged change can take

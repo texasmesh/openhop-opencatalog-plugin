@@ -8,7 +8,12 @@ import json
 import pytest
 
 from opencatalog import selfupdate
-from opencatalog.constants import PLUGIN_ID, SELF_RELEASES_URL, SELF_REPOSITORY
+from opencatalog.constants import (
+    PLUGIN_ID,
+    SELF_RELEASES_URL,
+    SELF_REPOSITORIES,
+    SELF_REPOSITORY,
+)
 from opencatalog.errors import ReleaseError
 
 SHA = "0123456789abcdef" * 4
@@ -224,7 +229,35 @@ def test_check_after_move_to_texasmesh_builds_its_entry():
     assert seen == [SELF_RELEASES_URL, f"{TM}/v1.3.0/{name}.sha256"]
 
 
-@pytest.mark.parametrize("owner_repo", ["texasmesh/other", "evil/openhop-opencatalog-plugin"])
+ZF = "https://github.com/zfouts/openhop-opencatalog-plugin/releases/download"
+
+
+def test_release_list_is_asked_of_texasmesh_first():
+    """1.2.3: texasmesh is canonical (the release list, the page); zfouts is still accepted."""
+    assert SELF_REPOSITORIES == ("texasmesh/openhop-opencatalog-plugin",
+                                 "zfouts/openhop-opencatalog-plugin")
+    assert SELF_REPOSITORY == "texasmesh/openhop-opencatalog-plugin"
+    assert SELF_RELEASES_URL == ("https://api.github.com/repos/texasmesh/"
+                                 "openhop-opencatalog-plugin/releases?per_page=30")
+
+
+def test_check_still_takes_assets_named_under_zfouts():
+    # Still accepted until the field has updated: a release listing its assets under zfouts/.
+    name = wheel_name("1.3.0")
+    rel = release("1.3.0", assets=[asset(name, f"{ZF}/v1.3.0/{name}"),
+                                   asset(name + ".sha256", f"{ZF}/v1.3.0/{name}.sha256")])
+    seen = []
+    out = selfupdate.check("1.2.0", opener=web({
+        SELF_RELEASES_URL: [rel, release("1.2.0")],
+        f"{ZF}/v1.3.0/{name}.sha256": f"{SHA}  {name}\n".encode()}, seen))
+    e = out.entry
+    assert (e.repository, e.version, e.wheel_url) == \
+        ("zfouts/openhop-opencatalog-plugin", "1.3.0", f"{ZF}/v1.3.0/{name}")
+    assert seen == [SELF_RELEASES_URL, f"{ZF}/v1.3.0/{name}.sha256"]
+
+
+@pytest.mark.parametrize("owner_repo", ["texasmesh/other", "evil/openhop-opencatalog-plugin",
+                                        "zfouts/other", "TexasMesh/openhop-opencatalog-plugin"])
 def test_release_in_lookalike_repository_skipped(owner_repo):
     base = f"https://github.com/{owner_repo}/releases/download/v2.0.0"
     rel = release("2.0.0", assets=[asset(W, f"{base}/{W}"),

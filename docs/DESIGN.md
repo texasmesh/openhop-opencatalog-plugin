@@ -9,11 +9,11 @@ install, update, enable, disable or remove plugins.
 
 | Repo | Local path | What it holds |
 |---|---|---|
-| `zfouts/openhop-opencatalog-plugin` | `~/Development/openhop-opencatalog-plugin` | The plugin: Python service + static UI, built into a wheel by CI |
-| `zfouts/opencatalog` | `~/Development/opencatalog` | The catalogue: `catalogue.json`, its JSON schema, a validator, and CI that validates every PR |
+| `texasmesh/openhop-opencatalog-plugin` | `~/Development/openhop-opencatalog-plugin` | The plugin: Python service + static UI, built into a wheel by CI |
+| `texasmesh/opencatalog` | `~/Development/opencatalog` | The catalogue: `catalogue.json`, its JSON schema, a validator, and CI that validates every PR |
 
-The plugin reads `https://raw.githubusercontent.com/zfouts/opencatalog/main/catalogue.json`
-by default. **Anyone can run their own catalogue:** fork `zfouts/opencatalog`
+The plugin reads `https://raw.githubusercontent.com/texasmesh/opencatalog/main/catalogue.json`
+by default. **Anyone can run their own catalogue:** fork `texasmesh/opencatalog`
 (or start one with the same layout), then set openCatalog's `catalogue_repo`
 to `owner/repo` (and `catalogue_ref` to a branch or tag, default `main`).
 openCatalog reads `https://raw.githubusercontent.com/<owner>/<repo>/<ref>/catalogue.json`.
@@ -36,7 +36,7 @@ and OpenBot's CI `catalogue-entry.json` works as-is.
       "id": "openhop.openbot",                      // required, ^[a-z0-9][a-z0-9._-]*$, unique
       "name": "OpenBot",                            // required
       "description": "…",                           // required (may be "")
-      "repository": "zfouts/openhop-openbot-plugin",// required, owner/repo, unique
+      "repository": "texasmesh/openhop-openbot-plugin",// required, owner/repo, unique
       "category": "bot",                            // optional
       "logo": "https://…",                          // optional, https only
       "homepage": "https://…",                      // optional, https only
@@ -111,7 +111,7 @@ openHop's Plugins page does that.
 ```json
 {
   "schema_version": 1,
-  "catalogue_repo": "zfouts/opencatalog",
+  "catalogue_repo": "texasmesh/opencatalog",
   "catalogue_ref": "main",
   "catalogue_url": "",
   "refresh_hours": 6,
@@ -131,8 +131,14 @@ Resolving the catalogue source (service, `resolve_catalogue_source` in
 - else `catalogue_repo` must match `REPO_RE` (≤ 100 chars) and `catalogue_ref` must match
   `^[A-Za-z0-9._/-]{1,100}$` with no `..` segment, no leading or trailing `/`, and no `//`;
   URL = `https://raw.githubusercontent.com/{repo}/{ref}/catalogue.json`.
-- An empty/missing `catalogue_repo` → default `zfouts/opencatalog`; an empty ref → `main`.
-- The **default source** is repo `zfouts/opencatalog`, ref `main`, with no URL override.
+- An empty/missing `catalogue_repo` → default `texasmesh/opencatalog`; an empty ref → `main`.
+- The **default source** is repo `texasmesh/opencatalog`, ref `main`, with no URL override.
+- Legacy default (1.2.3): exactly repo `zfouts/opencatalog` with ref `main` (what 1.2.2 and
+  older saved) resolves to the default source: same URL, source `texasmesh/opencatalog@main`,
+  kind `default`. A plugin-updates binding (`auto_update_plugins_source`, S5) of exactly
+  `https://raw.githubusercontent.com/zfouts/opencatalog/main/catalogue.json` counts as
+  bound to the default URL (`catalogue.same_catalogue_url`). Only that pair, one way: any
+  other `zfouts/` repo or ref is a custom source, fetched through GitHub's redirect.
 
 ### `_cmd` mailbox (in config.json)
 
@@ -163,7 +169,7 @@ error.
   "version": "1.0.0",
   "updated_at": 1797030900.1,
   "catalogue": {
-    "url": "…", "source": "zfouts/opencatalog@main" | "<the override URL>",
+    "url": "…", "source": "texasmesh/opencatalog@main" | "<the override URL>",
     "kind": "default" | "repo" | "url",
     "default_url": true, "fetched_at": 1797030000.0, "error": null,
     "warnings": ["plugins[3] dropped: …"],
@@ -226,8 +232,9 @@ honor them.
   items of ≤ 32 chars, repository ≤ 100, URLs ≤ 500. An entry over a cap is dropped.
 - C3: the entry for openCatalog's own id must have its `repository` in
   `SELF_REPOSITORIES` (exact match), else it is dropped. Since 1.2.1 that is
-  `zfouts/openhop-opencatalog-plugin` or `texasmesh/openhop-opencatalog-plugin`: the repos
-  are moving to github.com/texasmesh, and `zfouts/` will be retired in a later release.
+  `texasmesh/openhop-opencatalog-plugin` (canonical since 1.2.3) or
+  `zfouts/openhop-opencatalog-plugin`: the repos moved to github.com/texasmesh, and
+  `zfouts/` will be retired once the field has updated.
 
 **Wheel handling**
 - W1: download into a fresh `tempfile.mkdtemp()` dir (0700) under
@@ -384,15 +391,15 @@ GitHub releases. Managed plugins keep updating from the version the catalogue pi
 ### Security requirements
 
 **Self-update** (`opencatalog/selfupdate.py`, `Service._cmd_update_self`)
-- S1: the source is the constant `SELF_REPOSITORY` (`zfouts/openhop-opencatalog-plugin`),
+- S1: the source is the constant `SELF_REPOSITORY` (`texasmesh/openhop-opencatalog-plugin`),
   never configurable; no config key, catalogue or fork can change it. The release list is
   `GET https://api.github.com/repos/<SELF_REPOSITORY>/releases?per_page=30`. A release is
   usable only when `draft` and `prerelease` are both JSON `false`, its tag is not `edge`,
   the tag (minus a leading `v`) is a PEP 440 version with no pre/dev/local part, it has
   exactly one asset named `openhop_opencatalog_plugin-*.whl` and exactly one asset named
   `<that wheel>.sha256`, the wheel URL passes `validate_wheel_url(repo, version, url)` for
-  one of `SELF_REPOSITORIES` (1.2.1: once the repo is transferred, GitHub redirects the
-  release list, still asked of `SELF_REPOSITORY`, and names its assets under `texasmesh/`)
+  one of `SELF_REPOSITORIES` (1.2.3: the list is asked of `texasmesh/`; 1.2.1 and 1.2.2
+  still ask `zfouts/`, which GitHub redirects, and get assets named under `texasmesh/`)
   with the release's own tag and asset name, and the `.sha256` URL is the wheel URL plus
   `.sha256`. The newest usable release by PEP 440 order wins; others are skipped
   silently. A body that isn't a JSON array is an error.
@@ -435,6 +442,7 @@ GitHub releases. Managed plugins keep updating from the version the catalogue pi
     `auto_update_plugins_paused_why` `"source_changed"` or `"unbound"`, logged once. The page
     shows the toggle off with a banner worded for the reason; ticking it and saving binds it
     to the current source.
+    The old default URL counts as the default URL (1.2.3; § Resolving the catalogue source).
   - A run is due after a successful catalogue fetch (scheduled, forced, or for a new
     source), after a successful release check, when a toggle is switched on, or when a retry
     (below) or a waiting openCatalog release (S7) comes due; never on a plain loop tick.
@@ -486,7 +494,7 @@ GitHub releases. Managed plugins keep updating from the version the catalogue pi
 
 ```json
 "self": {"id": "opencatalog", "version": "1.2.0",
-         "repository": "zfouts/openhop-opencatalog-plugin",
+         "repository": "texasmesh/openhop-opencatalog-plugin",
          "latest": "1.2.1" | null, "update_available": false,
          "checked_at": 1797030900.1 | null, "error": null | "…",
          "auto_update_self": false, "auto_update_plugins": false,
@@ -527,9 +535,9 @@ config.json gains `auto_update_plugins_source` (string, written by the page; S5)
   immutable releases (assets locked once published) would close the asset-swap path
   further; signing releases (e.g. Sigstore or an ed25519 key pinned in the plugin) was
   considered and deferred.
-- **The repository is bound by name only.** If the `zfouts` account or the repository were
-  renamed, deleted and re-registered, or otherwise taken over, whoever holds the name
-  controls openCatalog's self-update.
+- **The repository is bound by name only.** If the `texasmesh` or `zfouts` account or the
+  repository were renamed, deleted and re-registered, or otherwise taken over, whoever holds
+  the name controls openCatalog's self-update.
 - **One inflated release freezes updates.** A release with a too-high version (say 99.0.0),
   by mistake or by an attacker, is installed and then every real release is older, so
   nothing newer is ever offered (no downgrades). Recovery is a manual wheel upload on

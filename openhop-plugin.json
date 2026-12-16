@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "opencatalog",
   "name": "openCatalog",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Browse a GitHub-hosted plugin catalogue and install, update, enable or remove plugins from one page.",
   "runtime": {
     "type": "python",
@@ -15,7 +15,7 @@
   "config": {
     "defaults": {
       "schema_version": 1,
-      "catalogue_repo": "zfouts/opencatalog",
+      "catalogue_repo": "texasmesh/opencatalog",
       "catalogue_ref": "main",
       "catalogue_url": "",
       "refresh_hours": 6

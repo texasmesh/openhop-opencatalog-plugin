@@ -6,12 +6,19 @@ const STAGES = ['downloading', 'verifying', 'removing', 'installing', 'enabling'
 const CORE_STAGES = ['downloading', 'verifying', 'installing'];
 const STAGE_LABEL = { downloading: 'Downloading', verifying: 'Verifying', removing: 'Removing old version', installing: 'Installing', enabling: 'Enabling', restarting: 'Restarting', starting: 'Starting', done: 'Done', failed: 'Failed' };
 const VIEWS = [['browse', 'Browse'], ['installed', 'Installed'], ['settings', 'Settings'], ['about', 'About']];
-const DEFAULT_REPO = 'zfouts/opencatalog', DEFAULT_REF = 'main';
+const DEFAULT_REPO = 'texasmesh/opencatalog', DEFAULT_REF = 'main';
+/* The default before the repos moved (1.2.2 and older saved it): exactly it is the default. */
+const LEGACY_REPO = 'zfouts/opencatalog';
+const LEGACY_DEFAULT_CATALOGUE = 'https://raw.githubusercontent.com/' + LEGACY_REPO + '/' + DEFAULT_REF + '/catalogue.json';
+const canonRepo = (repo, ref) => (repo === LEGACY_REPO && ref === DEFAULT_REF ? DEFAULT_REPO : repo);
 /* The catalogue URL a config resolves to, as the service resolves it (resolve_catalogue_source). */
 function resolvedSource(c) {
   const t = (k, max) => str(c[k], max).trim();
-  return t('catalogue_url', 500) || 'https://raw.githubusercontent.com/' + (t('catalogue_repo', 100) || DEFAULT_REPO) + '/' + (t('catalogue_ref', 100) || DEFAULT_REF) + '/catalogue.json';
+  const ref = t('catalogue_ref', 100) || DEFAULT_REF;
+  return t('catalogue_url', 500) || 'https://raw.githubusercontent.com/' + canonRepo(t('catalogue_repo', 100) || DEFAULT_REPO, ref) + '/' + ref + '/catalogue.json';
 }
+/* Whether plugin updates allowed for catalogue URL `bound` still apply (catalogue.same_catalogue_url). */
+const sameCatalogue = (bound, url) => typeof bound === 'string' && bound !== '' && (bound === url || (bound === LEGACY_DEFAULT_CATALOGUE && url === DEFAULT_CATALOGUE));
 
 let rt = null;               // last runtime.json (object) or null
 let rtState = 'loading';     // loading | ok | empty | error
@@ -548,7 +555,7 @@ function buildAbout() {
     h('p', { text: "openCatalog and every plugin it installs are open-source software with no warranty, and we aren't responsible for what happens when you run them. That includes plugins from our own catalogue. We do everything we can to make sure nothing malicious gets in, and we test and run what we list ourselves. But we're human: mistakes happen, and any software can have bugs or security holes nobody has found yet." }),
     h('p', { text: "openHop plugins aren't sandboxed. They run with your repeater's full permissions, so do your own checks before you install anything. That goes double for other catalogues: if you point openCatalog at a fork of ours or someone else's, we haven't looked at what it lists. Whoever controls a catalogue decides what your repeater installs, so only use one run by someone you trust." }),
     h('p', { class: 'muted' }, 'openCatalog and the opencatalog catalogue are open source under the ',
-      ext('https://github.com/zfouts/openhop-opencatalog-plugin/blob/main/LICENSE', 'MIT license'),
+      ext('https://github.com/texasmesh/openhop-opencatalog-plugin/blob/main/LICENSE', 'MIT license'),
       ", provided as is, with no warranty. We're not affiliated with or endorsed by the openHop project. More at ",
       ext('https://openbot.party', 'openbot.party'), '.'));
   const rest = h('div', { class: 'about-root' });
@@ -572,7 +579,7 @@ function buildSettings() {
   const info = h('div', { class: 'status-box' });
   let loaded = false, saving = false, base = null, loadErr = '';
   const values = () => ({ repo: repo.value.trim(), ref: ref.value.trim(), url: url.value.trim(), hours: Number(hours.value) });
-  const expectedSource = (v) => (v.url ? v.url : v.repo + '@' + v.ref);
+  const expectedSource = (v) => (v.url ? v.url : canonRepo(v.repo, v.ref) + '@' + v.ref);
 
   const setErr = (input, el, msg) => { el.textContent = msg; input.setAttribute('aria-invalid', msg ? 'true' : 'false'); return !msg; };
   const check = () => {
@@ -622,7 +629,7 @@ function buildSettings() {
   } } },
     h('h3', { id: 'st-source', text: 'Catalogue source' }),
     h('div', { class: 'field' }, h('label', { for: 's-repo', text: 'Catalogue repository' }), repo,
-      h('p', { class: 'hint', id: 's-repo-hint' }, 'GitHub owner/repo. ', extLink('https://github.com/zfouts/opencatalog', 'Fork zfouts/opencatalog'), ' to run your own catalogue. Only use catalogues you trust: whatever they list can be installed on this repeater.'), errs.repo),
+      h('p', { class: 'hint', id: 's-repo-hint' }, 'GitHub owner/repo. ', extLink('https://github.com/texasmesh/opencatalog', 'Fork texasmesh/opencatalog'), ' to run your own catalogue. Only use catalogues you trust: whatever they list can be installed on this repeater.'), errs.repo),
     h('div', { class: 'field narrow' }, h('label', { for: 's-ref', text: 'Branch or tag' }), ref,
       h('p', { class: 'hint', id: 's-ref-hint', text: 'Default: main.' }), errs.ref),
     reset, adv,
@@ -703,8 +710,8 @@ function buildSettings() {
     disclaimer);
 
   fetchConfig().then((c) => {
-    repo.value = str(c.catalogue_repo, 100) || DEFAULT_REPO;
     ref.value = str(c.catalogue_ref, 100) || DEFAULT_REF;
+    repo.value = canonRepo(str(c.catalogue_repo, 100).trim() || DEFAULT_REPO, ref.value.trim());
     url.value = str(c.catalogue_url, 500);
     if (url.value) adv.open = true;
     hours.value = Number.isInteger(c.refresh_hours) ? c.refresh_hours : 6;
@@ -712,7 +719,7 @@ function buildSettings() {
     loaded = true; check();
     autoSelf.checked = c.auto_update_self === true;
     // On only while it is bound to the catalogue configured now (the service pauses it otherwise).
-    autoPlugins.checked = c.auto_update_plugins === true && c.auto_update_plugins_source === resolvedSource(c);
+    autoPlugins.checked = c.auto_update_plugins === true && sameCatalogue(c.auto_update_plugins_source, resolvedSource(c));
     updBase = updValues(); updLoaded = true; updCheck();
   }).catch((e) => { loadErr = 'Could not load the settings: ' + e.message; errs.repo.textContent = loadErr; check(); updCheck(); });
   check(); updCheck();
