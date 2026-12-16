@@ -31,6 +31,7 @@ from .constants import (
     MAX_TAGS,
     MAX_URL,
     MAX_VERSION,
+    MOVED_OWNERS,
     PLUGIN_ID,
     REF_RE,
     RELEASE_TAG_RE,
@@ -90,6 +91,21 @@ class CatalogueEntry:
         if self.tags:
             out["tags"] = list(self.tags)
         return out
+
+
+def same_source(installed_repo: object, catalogue_repo: object) -> bool:
+    """Whether a catalogue entry's repository is the one a managed plugin was installed
+    from: equal (exactly, as before), or the same repo name moved from an old owner to its
+    new one (MOVED_OWNERS: zfouts/x -> texasmesh/x only, never the reverse)."""
+    if not isinstance(installed_repo, str) or not isinstance(catalogue_repo, str):
+        return False
+    if installed_repo == catalogue_repo:
+        return True
+    old = installed_repo.split("/")
+    new = catalogue_repo.split("/")
+    if len(old) != 2 or len(new) != 2 or not all(old + new):
+        return False
+    return old[1] == new[1] and MOVED_OWNERS.get(old[0]) == new[0]
 
 
 @dataclass(frozen=True)

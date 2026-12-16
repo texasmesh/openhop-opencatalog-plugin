@@ -750,3 +750,27 @@ def test_resolve_http_override_rejected_even_with_valid_repo():
 def test_resolved_url_is_accepted_by_client():
     src = resolve_catalogue_source({"catalogue_repo": "a/b", "catalogue_ref": "release/v1"})
     assert CatalogueClient(src.url).url == src.url
+
+
+# --- same_source: a managed plugin's repository across a GitHub transfer ----------------
+
+
+@pytest.mark.parametrize("installed,catalogue,same", [
+    ("acme/thing", "acme/thing", True),
+    ("zfouts/openhop-openbot-plugin", "texasmesh/openhop-openbot-plugin", True),
+    ("texasmesh/openhop-openbot-plugin", "texasmesh/openhop-openbot-plugin", True),
+    ("texasmesh/openhop-openbot-plugin", "zfouts/openhop-openbot-plugin", False),  # reverse
+    ("zfouts/a", "texasmesh/b", False),
+    ("zfouts/a", "evil/a", False),
+    ("acme/a", "texasmesh/a", False),
+    ("acme/thing", "Acme/thing", False),             # exact, as before
+    ("zfouts/a", "TexasMesh/a", False),
+    ("ZFOUTS/a", "texasmesh/a", False),
+    ("zfouts/a", "texasmesh/A", False),
+    ("zfouts/a/b", "texasmesh/a/b", False),
+    ("zfouts/", "texasmesh/", False),
+    (None, "texasmesh/a", False),
+    ("zfouts/a", None, False),
+])
+def test_same_source(installed, catalogue, same):
+    assert cat.same_source(installed, catalogue) is same
