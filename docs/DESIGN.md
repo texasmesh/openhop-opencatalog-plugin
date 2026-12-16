@@ -419,9 +419,13 @@ GitHub releases. Managed plugins keep updating from the version the catalogue pi
 **Automatic updates** (`Service._auto_update`)
 - S5: both toggles are off by default and must be JSON `true` to be on.
   - `auto_update_plugins` is bound to a catalogue: the page stores the resolved catalogue
-    URL in `auto_update_plugins_source` when it turns the toggle on. While the configured
-    source resolves to another URL the toggle counts as off (`self.auto_update_plugins_paused`,
-    logged once); the page says so and turning it on again binds it to the new source.
+    URL in `auto_update_plugins_source` only in a save that turns the toggle from off to on;
+    any other save keeps the stored value. While the configured source resolves to another
+    URL, or the key is missing (a config from before this rule, or edited by hand), the
+    toggle counts as off: `self.auto_update_plugins_paused`, with
+    `auto_update_plugins_paused_why` `"source_changed"` or `"unbound"`, logged once. The page
+    shows the toggle off with a banner worded for the reason; ticking it and saving binds it
+    to the current source.
   - A run is due after a successful catalogue fetch (scheduled, forced, or for a new
     source), after a successful release check, when a toggle is switched on, or when a retry
     (below) or a waiting openCatalog release (S7) comes due; never on a plain loop tick.
@@ -442,8 +446,13 @@ GitHub releases. Managed plugins keep updating from the version the catalogue pi
   - Retries: a failed (plugin id, version) is tried again 1 h after its first failure, 6 h
     after its second, and 24 h after every later one (`AUTO_RETRY_STEPS_S`, in memory, lost
     on restart). The service schedules a run for the earliest retry, so it happens then
-    without waiting for another trigger. A retry that comes due for a version no longer
-    offered is dropped.
+    without waiting for another trigger, but never sooner than 60 s
+    (`AUTO_LIST_RETRY_S`) after a run: a retry that is due but could not be tried (no plugin
+    list, no cached catalogue, the plugin's row missing) waits that long, so a run never
+    repeats on every poll. A failure record (and its backoff step) is dropped only when the
+    plugin was evaluated against a loaded catalogue and the catalogue no longer offers that
+    version as an update (or no longer lists the plugin), or the plugin is no longer
+    managed; openCatalog's own when a good release check no longer offers that version.
   - Each automatic job is written to `runtime.job` like a manual one, with an id
     `auto-<ms>-<n>` (never a valid `_cmd` id, so it can't be replayed through the mailbox)
     and `auto: true`. It appears at once with stage `starting` (before the lookup and list);
@@ -454,10 +463,12 @@ GitHub releases. Managed plugins keep updating from the version the catalogue pi
   - Every self-update (manual or automatic) is recorded in `<data>/selfupdate.json`
     (`{"from", "to", "auto", "at"}`) before the restart; the new process reports it as
     `self.last_update` while `to` is its own version, and the page announces an automatic one.
-- S7: an automatic self-update installs a release only once its GitHub `published_at` is
-  at least 24 h old by the repeater's wall clock (`AUTO_SELF_DELAY_S`). A missing or
-  unparsable `published_at` (ISO 8601 with a zone) means never automatically. **Update
-  now** installs at once. The service schedules a run for that moment; the page shows it
+- S7: an automatic self-update installs a release only 24 h (`AUTO_SELF_DELAY_S`, by the
+  repeater's wall clock) after the latest of the release's `published_at` and the
+  `updated_at` of its wheel and `.sha256` assets (`self.released_at`): GitHub lets the owner
+  replace an asset after publishing without changing `published_at`. Any of the three
+  missing or unparsable (ISO 8601 with a zone) means never automatically. **Update now**
+  installs at once. The service schedules a run for that moment; the page shows it
   (`self.auto_install_at`).
 
 ### runtime.json
@@ -471,7 +482,8 @@ GitHub releases. Managed plugins keep updating from the version the catalogue pi
          "checked_at": 1797030900.1 | null, "error": null | "…",
          "auto_update_self": false, "auto_update_plugins": false,
          "auto_update_plugins_paused": false,
-         "published_at": 1797030000.0 | null, "auto_install_at": 1797116400.0 | null,
+         "auto_update_plugins_paused_why": null | "source_changed" | "unbound",
+         "released_at": 1797030000.0 | null, "auto_install_at": 1797116400.0 | null,
          "last_update": null | {"from": "1.1.1", "to": "1.2.0", "auto": true, "at": 0.0}},
 "job_busy": false
 ```
@@ -482,7 +494,7 @@ check. On openCatalog's own `installed[]` row, `update_available` now follows th
 release, and `catalogue_version` stays the catalogue's (informational). `job` gains
 `auto: bool` and the stage `starting`. `auto_update_plugins` is the effective value (on and
 bound to the current source). `auto_install_at` is set while `auto_update_self` is on and a
-newer release with a usable `published_at` waits (S7).
+newer release with a usable `released_at` waits (S7).
 
 config.json gains `auto_update_plugins_source` (string, written by the page; S5).
 
@@ -501,8 +513,11 @@ config.json gains `auto_update_plugins_source` (string, written by the page; S5)
   Anyone who can publish a release of `SELF_REPOSITORY` (a stolen session or token, or a
   compromised release workflow) can ship code that openCatalog installs. The mitigation
   for automatic installs is S7's 24 h delay, which gives time to notice and pull a bad
-  release; a manual **Update now** has no delay. Signing releases (e.g. Sigstore or an
-  ed25519 key pinned in the plugin) was considered and deferred.
+  release; it counts from the last change to the release's files, since GitHub lets the
+  owner replace assets after publishing. A manual **Update now** has no delay. GitHub's
+  immutable releases (assets locked once published) would close the asset-swap path
+  further; signing releases (e.g. Sigstore or an ed25519 key pinned in the plugin) was
+  considered and deferred.
 - **The repository is bound by name only.** If the `zfouts` account or the repository were
   renamed, deleted and re-registered, or otherwise taken over, whoever holds the name
   controls openCatalog's self-update.

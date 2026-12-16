@@ -241,13 +241,37 @@ def test_check_errors_are_short_release_errors(routes, needle):
     (None, None),
     (1797328800, None),
 ])
-def test_published_at(value, want):
-    assert selfupdate.parse_published_at(value) == want
+def test_github_time(value, want):
+    assert selfupdate.parse_github_time(value) == want
 
 
-def test_check_reports_published_at():
-    rel = {**release("1.2.0"), "published_at": "2026-12-15T10:00:00Z"}
-    out = selfupdate.check("1.2.0", opener=web({SELF_RELEASES_URL: [rel]}))
-    assert out.published_at == 1797328800.0
-    assert selfupdate.check("1.2.0", opener=web({SELF_RELEASES_URL: [release("1.2.0")]})
-                            ).published_at is None
+T_PUB, T_WHEEL, T_SUM = "2026-12-15T10:00:00Z", "2026-12-15T09:59:00Z", "2026-12-15T09:59:30Z"
+
+
+def timed(version="1.2.0", *, pub=T_PUB, wheel=T_WHEEL, sums=T_SUM):
+    rel = release(version)
+    rel["published_at"] = pub
+    rel["assets"][0]["updated_at"] = wheel
+    rel["assets"][1]["updated_at"] = sums
+    return rel
+
+
+@pytest.mark.parametrize("kw,want", [
+    ({}, 1797328800.0),                                           # published last
+    ({"wheel": "2026-12-16T08:00:00Z"}, 1797408000.0),            # wheel replaced later
+    ({"sums": "2026-12-16T09:00:00Z"}, 1797411600.0),             # .sha256 replaced later
+    ({"pub": None}, None),                                        # any time missing:
+    ({"wheel": None}, None),                                      # never automatic
+    ({"sums": "not a time"}, None),
+])
+def test_released_at_is_the_latest_of_release_and_files(kw, want):
+    out = selfupdate.check("1.2.0", opener=web({SELF_RELEASES_URL: [timed(**kw)]}))
+    assert out.released_at == want
+
+
+def test_check_reports_released_at_when_newer():
+    name = wheel_name("1.2.0")
+    out = selfupdate.check("1.0.0", opener=web({
+        SELF_RELEASES_URL: [timed()],
+        f"{GH}/v1.2.0/{name}.sha256": f"{SHA}  {name}\n".encode()}))
+    assert out.entry is not None and out.released_at == 1797328800.0

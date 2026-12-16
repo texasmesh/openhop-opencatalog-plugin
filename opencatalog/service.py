@@ -216,7 +216,7 @@ class Service:
         self._self_latest: Optional[str] = None    # newest usable release, from the last check
         self._self_entry = None                     # its entry, when newer than the running one
         self._self_checked_at: Optional[float] = None
-        self._self_published_at: Optional[float] = None   # of _self_latest (S7)
+        self._self_released_at: Optional[float] = None   # of _self_latest (S7)
         self._self_error: Optional[str] = None
         self._self_next = 0.0                       # clock() time of the next scheduled check
         self._self_backoff: Optional[float] = None
@@ -229,6 +229,7 @@ class Service:
         self._auto_self = False
         self._auto_plugins = False
         self._auto_plugins_paused = False
+        self._auto_plugins_paused_why: Optional[str] = None   # "unbound" | "source_changed"
         self._auto_pending = False
         self._auto_retry_at: Optional[float] = None
         self._auto_failed: dict[tuple[str, str], tuple[int, float]] = {}
@@ -421,12 +422,19 @@ class Service:
         auto_plugins = (want_plugins and self._url is not None and isinstance(bound, str)
                         and bound == self._url)
         paused = want_plugins and not auto_plugins
-        if paused != self._auto_plugins_paused:
-            self._auto_plugins_paused = paused
-            if paused:
+        # "unbound": on in config.json with no source (saved before 1.2.0's binding, or
+        # edited by hand); "source_changed": bound to another catalogue than today's.
+        why = None if not paused else (
+            "source_changed" if isinstance(bound, str) and bound else "unbound")
+        if (paused, why) != (self._auto_plugins_paused, self._auto_plugins_paused_why):
+            self._auto_plugins_paused, self._auto_plugins_paused_why = paused, why
+            if why == "source_changed":
                 logger.warning("automatic plugin updates paused: the catalogue source is not "
                                "the one they were turned on for; turn them on again to allow "
                                "updates from %s", _short(self._source, 200))
+            elif why == "unbound":
+                logger.warning("automatic plugin updates paused until they are turned on "
+                               "again on openCatalog's page")
         if (auto_self and not self._auto_self) or (auto_plugins and not self._auto_plugins):
             self._auto_pending = True   # just switched on: act on what is already known
         if (auto_self, auto_plugins) != (self._auto_self, self._auto_plugins):
@@ -611,9 +619,9 @@ class Service:
             now = self._clock()
             found = result.latest != self._self_latest or self._self_checked_at is None
             self._self_latest, self._self_entry = result.latest, result.entry
-            published = result.published_at
-            self._self_published_at = (float(published) if isinstance(published, (int, float))
-                                       and not isinstance(published, bool) else None)
+            released = result.released_at
+            self._self_released_at = (float(released) if isinstance(released, (int, float))
+                                      and not isinstance(released, bool) else None)
             self._self_checked_at = now
             self._self_error = None
             self._self_backoff = None
@@ -651,9 +659,9 @@ class Service:
         """S7: when the waiting release may install automatically (24 h after GitHub says it
         was published, by this repeater's clock), or None: no newer release, or no usable
         published_at (then only a manual update installs it)."""
-        if self._self_target() is None or self._self_published_at is None:
+        if self._self_target() is None or self._self_released_at is None:
             return None
-        return self._self_published_at + AUTO_SELF_DELAY_S
+        return self._self_released_at + AUTO_SELF_DELAY_S
 
     def _self_summary(self) -> dict[str, Any]:
         return {"version": __version__, "latest": self._self_latest,
@@ -703,10 +711,15 @@ class Service:
         return at + AUTO_RETRY_STEPS_S[min(count, len(AUTO_RETRY_STEPS_S)) - 1]
 
     def _schedule_auto_retry(self, extra: Optional[float] = None) -> None:
-        """_poll sets _auto_pending at the earliest retry due time (or ``extra``)."""
-        times = [t for t in (self._auto_due_at(k) for k in self._auto_failed) if t is not None]
+        """_poll sets _auto_pending at the earliest retry due time (or ``extra``). A retry
+        that is already due but could not be tried in this run (no plugin list, no cached
+        catalogue, the plugin briefly missing) waits AUTO_LIST_RETRY_S, never less, so a
+        run can't repeat on every poll."""
+        floor = self._clock() + AUTO_LIST_RETRY_S
+        times = [max(t, floor) for t in (self._auto_due_at(k) for k in self._auto_failed)
+                 if t is not None]
         if extra is not None:
-            times.append(extra)
+            times.append(max(extra, floor))
         auto_at = self._self_auto_at() if self._auto_self else None
         if auto_at is not None and auto_at > self._clock():
             times.append(auto_at)   # the waiting openCatalog release comes of age then
@@ -718,50 +731,64 @@ class Service:
         itself (its restart ends the run). Each update is an ordinary job (M5 lock,
         runtime.job). A user job in the way postpones the rest to the next poll."""
         self._auto_pending = False
-        complete, list_retry = True, None
+        list_retry = None
         if self._auto_plugins:
             try:
                 rows = await self._list_installed()
             except Exception:
                 logger.warning("automatic plugin updates skipped: the plugin list is not "
                                "available; trying again in %ds", AUTO_LIST_RETRY_S)
-                rows, list_retry, complete = None, self._clock() + AUTO_LIST_RETRY_S, False
+                rows, list_retry = None, self._clock() + AUTO_LIST_RETRY_S
             client = self._client
             cat = client.cached if client is not None else None
+            if rows is not None:
+                # Plugins no longer managed: their failed versions will never be retried.
+                self._forget_failures(lambda pid, _v: pid != PLUGIN_ID
+                                      and pid not in self._installed)
             for pid in sorted(self._installed) if rows is not None else ():
                 if not self._auto_plugins or self._stopping.is_set():
-                    complete = False
                     break
                 record = self._installed.get(pid)
                 row = rows.get(pid)
-                e = cat.get(pid) if cat is not None else None
-                if pid == PLUGIN_ID or record is None or row is None or e is None:
+                if pid == PLUGIN_ID or record is None or row is None or cat is None:
+                    continue   # not evaluated: any failure record is kept as it is
+                e = cat.get(pid)
+                offered = self._auto_offer(e, record, row) if e is not None else None
+                # Evaluated: a failed version the catalogue no longer offers is dropped.
+                self._forget_failures(lambda p, v, pid=pid, offered=offered:
+                                      p == pid and v != offered)
+                if offered is None:
                     continue
-                if e.repository != record.get("repository"):
-                    continue   # _cmd_update refuses it too; not worth a failed job
-                current = _version_of(row)
-                try:
-                    if not _newer(e.version, current):
-                        continue
-                    if not _stable(e.version) and _stable(current):
-                        continue   # no pre/dev/local release unless already on one
-                except InvalidVersion:
-                    continue
-                if not await self._auto_job(pid, e.version, getattr(e, "name", "")):
-                    complete = False
+                if not await self._auto_job(pid, offered, getattr(e, "name", "")):
                     break
-        if self._auto_self and not self._stopping.is_set() and not self._auto_pending:
+        if (self._auto_self and not self._stopping.is_set() and not self._auto_pending
+                and self._self_checked_at is not None):
             target = self._self_target()
+            self._forget_failures(lambda p, v: p == PLUGIN_ID
+                                  and (target is None or v != target.version))
             auto_at = self._self_auto_at()
             if target is not None and auto_at is not None and self._clock() >= auto_at:
-                if not await self._auto_job(PLUGIN_ID, target.version, "openCatalog"):
-                    complete = False
-        if complete:
-            # Failures whose retry was due but weren't tried (no longer relevant) are gone.
-            now = self._clock()
-            for key in [k for k in self._auto_failed if (self._auto_due_at(k) or 0) <= now]:
-                del self._auto_failed[key]
+                await self._auto_job(PLUGIN_ID, target.version, "openCatalog")
         self._schedule_auto_retry(list_retry)
+
+    @staticmethod
+    def _auto_offer(e, record: dict[str, Any], row: dict[str, Any]) -> Optional[str]:
+        """The version to update a managed plugin to automatically, or None (S5)."""
+        if e.repository != record.get("repository"):
+            return None   # _cmd_update refuses it too; not worth a failed job
+        current = _version_of(row)
+        try:
+            if not _newer(e.version, current):
+                return None
+            if not _stable(e.version) and _stable(current):
+                return None   # no pre/dev/local release unless already on one
+        except InvalidVersion:
+            return None
+        return e.version
+
+    def _forget_failures(self, drop: Callable[[str, str], bool]) -> None:
+        for key in [k for k in self._auto_failed if drop(*k)]:
+            del self._auto_failed[key]
 
     async def _auto_job(self, plugin_id: str, version: str, name: str = "") -> bool:
         """Update one plugin automatically. False when the run must stop here (a job is
@@ -1429,7 +1456,8 @@ class Service:
                 "auto_update_self": self._auto_self,
                 "auto_update_plugins": self._auto_plugins,
                 "auto_update_plugins_paused": self._auto_plugins_paused,
-                "published_at": self._self_published_at,
+                "auto_update_plugins_paused_why": self._auto_plugins_paused_why,
+                "released_at": self._self_released_at,
                 "auto_install_at": self._self_auto_at() if self._auto_self else None,
                 "last_update": dict(self._last_update) if self._last_update else None,
             },

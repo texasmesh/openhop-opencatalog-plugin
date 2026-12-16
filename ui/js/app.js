@@ -655,7 +655,7 @@ function buildSettings() {
   const updMsg = h('div', { class: 'result', role: 'status', hidden: true });
   const updSave = h('button', { type: 'submit', class: 'btn primary', text: 'Save update settings', disabled: true, 'aria-describedby': 'upd-why' });
   const updWhy = h('p', { class: 'hint', id: 'upd-why' });
-  let updLoaded = false, updSaving = false, updBase = null;
+  let updLoaded = false, updSaving = false, updBase = null, lastPaused = null;
   const updValues = () => ({ self: autoSelf.checked, plugins: autoPlugins.checked });
   const updCheck = () => {
     const v = updValues(), changed = !updBase || v.self !== updBase.self || v.plugins !== updBase.plugins;
@@ -677,7 +677,10 @@ function buildSettings() {
       if (cfg._cmd && !hasOpenCmd(cfg._cmd)) delete cfg._cmd; // keep a command the service hasn't processed yet
       cfg.auto_update_self = v.self; cfg.auto_update_plugins = v.plugins;
       // Plugin updates are allowed for this catalogue only: a later source change pauses them.
-      if (v.plugins) cfg.auto_update_plugins_source = resolvedSource(cfg); else delete cfg.auto_update_plugins_source;
+      // Bound only when this save turns it on (consent for this catalogue); a save of the other
+      // toggle keeps the existing binding, so it can never re-bind a paused toggle silently.
+      if (v.plugins && !updBase.plugins) cfg.auto_update_plugins_source = resolvedSource(cfg);
+      else if (!v.plugins) delete cfg.auto_update_plugins_source;
       await postConfig(cfg);
       updBase = v;
       updMsg.className = 'result ok';
@@ -686,7 +689,7 @@ function buildSettings() {
     updSaving = false; updSave.classList.remove('busy'); updMsg.hidden = false; updCheck();
   } } },
     h('fieldset', { class: 'plain' }, h('legend', { text: 'Automatic updates' }),
-      toggle(autoSelf, 's-auto-self', 'Update openCatalog automatically', 'Installs a newer openCatalog release from GitHub once it has been published for 24 hours; openCatalog restarts to finish.'),
+      toggle(autoSelf, 's-auto-self', 'Update openCatalog automatically', 'Installs a newer openCatalog release from GitHub 24 hours after it or its files were published; openCatalog restarts to finish.'),
       toggle(autoPlugins, 's-auto-plugins', 'Update managed plugins automatically', pluginsHint)),
     h('div', { class: 'form-actions' }, updSave, updWhy), updMsg);
 
@@ -749,11 +752,19 @@ function buildSettings() {
     if (me.update_available === true && me.auto_update_self === true) {
       const at = Number(me.auto_install_at);
       unodes.push(h('p', { class: 'muted small', text: me.auto_install_at != null && Number.isFinite(at)
-        ? latest + ' is available. It installs automatically from ' + new Date(at * 1000).toLocaleString() + ' (24 hours after it was published), or now with Update now.'
-        : latest + " is available. It won't install automatically because GitHub didn't say when it was published; use Update now." }));
+        ? latest + ' is available. It installs automatically from ' + new Date(at * 1000).toLocaleString() + ' (24 hours after it was published or its files last changed), or now with Update now.'
+        : latest + " is available. It won't install automatically because GitHub didn't say when it or its files were published; use Update now." }));
     }
-    if (me.auto_update_plugins_paused === true) unodes.push(h('div', { class: 'banner warn', role: 'status' }, h('b', { text: 'Automatic plugin updates paused: the catalogue changed. ' }),
-      'Turn on "Update managed plugins automatically" again to allow updates from ', h('span', { class: 'src', text: sourceOf() || 'the new catalogue' }), '.'));
+    const paused = me.auto_update_plugins_paused === true;
+    // The service paused it (the catalogue changed since it was turned on): show it off, as
+    // the service treats it, so a save can only turn it on again by a fresh tick here.
+    if (paused && lastPaused !== true && updLoaded && !updSaving && updBase && updBase.plugins && autoPlugins.checked) {
+      autoPlugins.checked = false; updBase = Object.assign({}, updBase, { plugins: false }); updCheck();
+    }
+    if ('auto_update_plugins_paused' in me) lastPaused = paused;
+    if (paused) unodes.push(h('div', { class: 'banner warn', role: 'status' }, ...(me.auto_update_plugins_paused_why === 'source_changed'
+      ? [h('b', { text: 'Automatic plugin updates paused: the catalogue changed. ' }), 'Turn on "Update managed plugins automatically" again to allow updates from ', h('span', { class: 'src', text: sourceOf() || 'the new catalogue' }), '.']
+      : [h('b', { text: 'Automatic plugin updates are paused ' }), 'until you turn them on again on this page. Turning them on allows updates from ', h('span', { class: 'src', text: sourceOf() || 'the current catalogue' }), '.'])));
     pluginsHint.textContent = 'Installs newer versions that ' + (sourceOf() || 'the catalogue') + ' lists for the plugins openCatalog manages, stable releases only; plugins installed some other way are never touched.';
     rebuild(updInfo, unodes);
     rebuild(updActs, [h('div', { class: 'inline' },

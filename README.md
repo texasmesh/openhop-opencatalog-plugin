@@ -41,7 +41,7 @@ openCatalog can't disable or remove itself. Use openHop's **Plugins** page for t
 | Branch or tag | `main` | The ref to read |
 | Catalogue URL | empty | Advanced: any HTTPS URL to a schema-2 catalogue file. When set, it overrides the repository and branch. |
 | Refresh every (hours) | `6` | How often to re-read the catalogue, from 1 to 168 |
-| Update openCatalog automatically | off | Install a newer openCatalog release from GitHub once it has been published for 24 hours |
+| Update openCatalog automatically | off | Install a newer openCatalog release from GitHub 24 hours after it, or any of its files, was published or last changed |
 | Update managed plugins automatically | off | Install a newer stable catalogue version of each plugin openCatalog manages, from the catalogue it was turned on for (changing the catalogue pauses it). Plugins installed some other way are never touched. |
 
 openCatalog reads `https://raw.githubusercontent.com/<repository>/<branch>/catalogue.json`.
