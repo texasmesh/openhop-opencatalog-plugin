@@ -446,7 +446,7 @@ async def test_self_check_reports_github_junk_and_recovers(world, monkeypatch):
     me = world.runtime()["self"]
     assert me["error"] == "GitHub's release list is not a list" and me["latest"] is None
     world.release_self(self_wheel(world, "1.1.0"), "1.1.0")
-    svc._self_last_forced = None
+    svc._self_last_attempt = None   # the real clock: skip the 60 s spacing
     out = await world.run(svc, "check_update")
     assert out == {"ok": True, "result": {"version": "1.0.0", "latest": "1.1.0",
                                           "update_available": True}}

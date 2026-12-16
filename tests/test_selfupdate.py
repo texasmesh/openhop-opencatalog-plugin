@@ -230,3 +230,24 @@ def test_check_errors_are_short_release_errors(routes, needle):
     with pytest.raises(ReleaseError, match=needle) as info:
         selfupdate.check("1.0.0", opener=web(routes))
     assert "Traceback" not in str(info.value) and len(str(info.value)) < 200
+
+
+@pytest.mark.parametrize("value,want", [
+    ("2026-12-15T10:00:00Z", 1797328800.0),
+    ("2026-12-15T12:00:00+02:00", 1797328800.0),
+    ("2026-12-15T10:00:00", None),          # no zone
+    ("yesterday", None),
+    ("", None),
+    (None, None),
+    (1797328800, None),
+])
+def test_published_at(value, want):
+    assert selfupdate.parse_published_at(value) == want
+
+
+def test_check_reports_published_at():
+    rel = {**release("1.2.0"), "published_at": "2026-12-15T10:00:00Z"}
+    out = selfupdate.check("1.2.0", opener=web({SELF_RELEASES_URL: [rel]}))
+    assert out.published_at == 1797328800.0
+    assert selfupdate.check("1.2.0", opener=web({SELF_RELEASES_URL: [release("1.2.0")]})
+                            ).published_at is None

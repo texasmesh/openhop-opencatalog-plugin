@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
@@ -46,6 +47,7 @@ class Release:
     tag: str
     wheel_url: str
     sha256_url: str
+    published_at: Optional[float] = None   # GitHub's published_at, epoch seconds
 
     @property
     def wheel_filename(self) -> str:
@@ -60,6 +62,7 @@ class SelfCheck:
 
     latest: Optional[str]
     entry: Optional[CatalogueEntry]
+    published_at: Optional[float] = None   # of ``latest``; None when missing or unparsable
 
 
 def _asset_name(asset: Any) -> str:
@@ -70,6 +73,21 @@ def _asset_name(asset: Any) -> str:
 def _asset_url(asset: dict) -> str:
     url = asset.get("browser_download_url")
     return url if isinstance(url, str) else ""
+
+
+def parse_published_at(value: Any) -> Optional[float]:
+    """GitHub's ``published_at`` (ISO 8601 with a zone, e.g. 2026-12-15T10:00:00Z) as epoch
+    seconds, or None when missing or unparsable (S7: then never installed automatically)."""
+    if not isinstance(value, str) or not 0 < len(value) <= 40:
+        return None
+    text = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
+    try:
+        stamp = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if stamp.tzinfo is None or stamp.utcoffset() is None:
+        return None
+    return stamp.timestamp()
 
 
 def _candidate(item: Any) -> Optional[tuple[Version, Release]]:
@@ -113,7 +131,8 @@ def _candidate(item: Any) -> Optional[tuple[Version, Release]]:
         return None
     if sha_url != wheel_url + ".sha256":
         return None
-    return parsed, Release(version=version, tag=tag, wheel_url=wheel_url, sha256_url=sha_url)
+    return parsed, Release(version=version, tag=tag, wheel_url=wheel_url, sha256_url=sha_url,
+                           published_at=parse_published_at(item.get("published_at")))
 
 
 def pick_release(data: Any) -> Optional[Release]:
@@ -168,7 +187,7 @@ def check(current: str, *, opener: Optional[Opener] = None) -> SelfCheck:
     if release is None:
         return SelfCheck(None, None)
     if not _newer(release.version, current):
-        return SelfCheck(release.version, None)
+        return SelfCheck(release.version, None, release.published_at)
     try:
         sha = parse_sha_file(net.fetch_release_text(release.sha256_url, opener=opener),
                              release.wheel_filename)
@@ -177,4 +196,4 @@ def check(current: str, *, opener: Optional[Opener] = None) -> SelfCheck:
     entry = CatalogueEntry(id=PLUGIN_ID, name=SELF_NAME, description="",
                            repository=SELF_REPOSITORY, version=release.version,
                            wheel_url=release.wheel_url, sha256=sha)
-    return SelfCheck(release.version, entry)
+    return SelfCheck(release.version, entry, release.published_at)

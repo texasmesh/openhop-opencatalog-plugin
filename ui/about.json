@@ -4,7 +4,7 @@
   "id": "opencatalog",
   "version": "1.2.0",
   "repository": "zfouts/openhop-opencatalog-plugin",
-  "summary": "openCatalog browses a GitHub-hosted plugin catalogue and installs, updates, enables, disables or removes openHop Repeater plugins from one page. It installs only pinned releases: each wheel is downloaded from GitHub Releases and checked against the sha256 the catalogue lists before openHop's plugin manager installs it. openCatalog updates itself from its own GitHub releases, checked against each release's published sha256.",
+  "summary": "openCatalog browses a GitHub-hosted plugin catalogue and installs, updates, enables, disables or removes openHop Repeater plugins from one page. It installs only pinned releases: each wheel is downloaded from GitHub Releases and checked against the sha256 the catalogue lists before openHop's plugin manager installs it. openCatalog updates itself from its own GitHub releases, checked against the sha256 published with each release (this checks the download, not who made it).",
   "copyright": "Copyright (c) 2026 openhop-opencatalog-plugin contributors",
   "license": {
     "spdx": "MIT",

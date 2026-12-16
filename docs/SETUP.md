@@ -56,7 +56,11 @@ in **Settings → Updates**: **Update openCatalog automatically** and **Update
 managed plugins automatically** are separate, and both start off. Automatic
 updates follow the same rules (never a downgrade, never a different
 repository), never touch a plugin openCatalog doesn't manage, and a version
-that failed is not tried again for an hour.
+that failed is tried again after 1 hour, then 6 hours, then once a day.
+openCatalog installs its own new release automatically only once it has been
+published for 24 hours; **Update now** doesn't wait. Plugin updates are allowed
+for the catalogue you turned them on with: change the catalogue and they pause
+until you turn them on again.
 
 Only plugins installed by openCatalog can be updated from it, and only from
 the repository they were installed from. **Enable**, **Disable** and

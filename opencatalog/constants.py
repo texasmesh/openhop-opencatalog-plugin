@@ -28,7 +28,12 @@ SELF_WHEEL_PREFIX = "openhop_opencatalog_plugin-"  # the wheel name of our distr
 MAX_RELEASES_JSON_BYTES = 2 * 1024 * 1024
 MAX_SHA_FILE_BYTES = 1024
 SELF_CHECK_INTERVAL_S = 6 * 3600.0
-AUTO_RETRY_S = 3600.0          # a failed automatic update of one version waits this long
+AUTO_SELF_DELAY_S = 24 * 3600.0   # S7: a release installs automatically 24 h after publishing
+# A failed automatic update of one (plugin id, version) waits 1 h, then 6 h, then 24 h for
+# every later failure (S5).
+AUTO_RETRY_STEPS_S = (3600.0, 6 * 3600.0, 24 * 3600.0)
+AUTO_LIST_RETRY_S = 60.0       # an automatic run that couldn't list plugins tries again
+HANDOFF_WAIT_S = 5.0           # an automatic self-update waits this long for running commands
 
 # Catalogue caps (C2)
 MAX_NAME = 64
