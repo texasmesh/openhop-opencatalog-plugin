@@ -12,7 +12,7 @@ openCatalog talks to these services. Each has its own terms.
 
 | Service | Used for | License and terms |
 |---|---|---|
-| [GitHub](https://github.com/) | The catalogue (raw.githubusercontent.com), plugin wheels (GitHub Releases), and the plugin logos the catalogue lists | GitHub's raw file hosting, release downloads and image hosts, under [GitHub's terms](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service). |
+| [GitHub](https://github.com/) | The catalogue (raw.githubusercontent.com), plugin wheels (GitHub Releases), openCatalog's own release list (api.github.com), and the plugin logos the catalogue lists | GitHub's raw file hosting, REST API, release downloads and image hosts, under [GitHub's terms](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service). |
 | A catalogue you choose (optional) | The plugin list, when Settings names another GitHub repo or a catalogue URL | Under its operator's terms. Whoever runs a catalogue decides what this repeater can install. |
 
 The default catalogue is [zfouts/opencatalog](https://github.com/zfouts/opencatalog),
@@ -27,8 +27,9 @@ telemetry.
 |---|---|---|
 | GitHub (raw.githubusercontent.com) | A GET for `catalogue.json` from `zfouts/opencatalog` on `main`, or the repo and branch or tag set in Settings. User-Agent `openhop-opencatalog`. Nothing about this repeater or its plugins is sent. | At start, every `refresh_hours` (default 6), on **Refresh catalogue now** (at most once a minute), when the source changes, and before an install or update if the copy is over 10 minutes old |
 | A catalogue URL you set (optional) | The same GET, to that HTTPS URL instead of GitHub | As above, only while `catalogue_url` is set |
-| GitHub Releases (github.com, redirected to release-assets.githubusercontent.com) | A GET for the plugin's release wheel at the `wheel_url` the catalogue lists. User-Agent `openhop-opencatalog`. | Only when you install or update a plugin on the page, or hand one to openCatalog and it has to be reinstalled |
-| openHop's plugin manager on this repeater (local socket `plugin-manager.sock`) | Requests to list plugins and read one's status, and to install a downloaded wheel (its local path), enable, disable, restart or uninstall a plugin. Stays on this machine. | Every 5 seconds for the plugin list; the rest when you ask for them on the page |
+| GitHub's API (api.github.com) | A GET for the list of openCatalog's own releases (`repos/zfouts/openhop-opencatalog-plugin/releases`), unauthenticated. User-Agent `openhop-opencatalog`. Nothing about this repeater or its plugins is sent. | At start, every 6 hours, on **Check now** (at most once a minute), when you open the page and the last check is over 10 minutes old, and before updating openCatalog if the last check is over 10 minutes old |
+| GitHub Releases (github.com, redirected to release-assets.githubusercontent.com) | A GET for the plugin's release wheel at the `wheel_url` the catalogue lists, or for openCatalog's own release wheel and its `.sha256` file. User-Agent `openhop-opencatalog`. | When you install or update a plugin on the page, or hand one to openCatalog and it has to be reinstalled; when an automatic update you turned on runs; the `.sha256` file when a release check finds a newer openCatalog |
+| openHop's plugin manager on this repeater (local socket `plugin-manager.sock`) | Requests to list plugins and read one's status, and to install a downloaded wheel (its local path), enable, disable, restart or uninstall a plugin. Stays on this machine. | Every 5 seconds for the plugin list; the rest when you ask for them on the page, or when an automatic update you turned on runs |
 | From your browser: GitHub image hosts (raw.githubusercontent.com, github.com, avatars.githubusercontent.com, user-images.githubusercontent.com) | Requests for the plugin logos the catalogue lists, sent with no Referer. Other hosts are never loaded. | While the page shows a plugin that has a logo |
 
 Nothing else; no telemetry.

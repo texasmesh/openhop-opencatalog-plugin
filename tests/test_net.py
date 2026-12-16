@@ -686,3 +686,96 @@ def test_sha256_file(tmp_path):
     p = tmp_path / "f"
     p.write_bytes(data)
     assert net.sha256_file(p) == hashlib.sha256(data).hexdigest()
+
+
+# --- GitHub release API and .sha256 assets (S2, S3) -----------------------------------
+
+API_URL = "https://api.github.com/repos/zfouts/openhop-opencatalog-plugin/releases?per_page=30"
+SHA_URL = WHEEL_URL + ".sha256"
+
+
+def test_api_json_ok_sends_github_accept():
+    calls = []
+    assert net.fetch_github_api_json(API_URL, opener=opener_for(FakeResponse(b"[]"),
+                                                                calls=calls)) == b"[]"
+    request, timeout = calls[0]
+    assert request.get_header("Accept") == "application/vnd.github+json"
+    assert request.get_header("User-agent") == "openhop-opencatalog"
+    assert timeout == net.JSON_DEADLINE_S
+
+
+@pytest.mark.parametrize("url", [
+    JSON_URL,
+    "http://api.github.com/repos/x/y/releases",
+    "https://api.github.com:8443/repos/x/y/releases",
+    "https://user@api.github.com/repos/x/y/releases",
+    "https://api.github.com.evil.example/repos/x/y/releases",
+    "https://github.com/repos/x/y/releases",
+    None,
+])
+def test_api_json_only_api_github_com(url):
+    calls = []
+    with pytest.raises(DownloadError):
+        net.fetch_github_api_json(url, opener=opener_for(FakeResponse(b"[]"), calls=calls))
+    assert calls == []
+
+
+def test_api_json_capped():
+    body = b" " * (net.MAX_RELEASES_JSON_BYTES + 1)
+    with pytest.raises(DownloadError, match="exceeds"):
+        net.fetch_github_api_json(API_URL, opener=opener_for(FakeResponse(body,
+                                                                          chunk=64 * 1024)))
+
+
+@pytest.mark.parametrize("location", [
+    "https://evil.example/releases",
+    ASSET_URL,
+    "https://github.com/zfouts/openhop-opencatalog-plugin/releases",
+])
+def test_api_json_cross_origin_redirect_refused(location):
+    opener, handler = json_opener({API_URL: (302, location)}, start=API_URL)
+    with pytest.raises(DownloadError, match="redirect not allowed"):
+        net.fetch_github_api_json(API_URL, opener=opener)
+    assert handler.seen == [API_URL]
+
+
+def test_api_json_same_origin_redirect_followed():
+    moved = "https://api.github.com/repositories/1/releases?per_page=30"
+    opener, handler = json_opener({API_URL: (301, moved), moved: (200, b"[]")}, start=API_URL)
+    assert net.fetch_github_api_json(API_URL, opener=opener) == b"[]"
+
+
+def test_default_opener_wires_api_rule(monkeypatch):
+    real_build = net._build_opener
+    fake = FakeHTTPS({API_URL: (302, "https://evil.example/r")})
+    monkeypatch.setattr(net, "_build_opener", lambda rule: real_build(rule, fake))
+    with pytest.raises(DownloadError, match="evil.example"):
+        net.fetch_github_api_json(API_URL)
+
+
+def test_release_text_follows_asset_redirect():
+    opener, handler = wheel_opener({SHA_URL: (302, ASSET_URL), ASSET_URL: (200, b"ab\n")},
+                                   start=SHA_URL)
+    assert net.fetch_release_text(SHA_URL, opener=opener) == b"ab\n"
+    assert handler.seen == [SHA_URL, ASSET_URL]
+
+
+def test_release_text_offsite_redirect_refused():
+    opener, handler = wheel_opener({SHA_URL: (302, "https://evil.example/x")}, start=SHA_URL)
+    with pytest.raises(DownloadError, match="redirect not allowed"):
+        net.fetch_release_text(SHA_URL, opener=opener)
+
+
+@pytest.mark.parametrize("url", [
+    "https://evil.example/x.sha256", ASSET_URL, "http://github.com/x.sha256", API_URL])
+def test_release_text_only_github_com(url):
+    calls = []
+    with pytest.raises(DownloadError):
+        net.fetch_release_text(url, opener=opener_for(FakeResponse(b"x"), calls=calls))
+    assert calls == []
+
+
+def test_release_text_capped():
+    body = b"a" * (net.MAX_SHA_FILE_BYTES + 1)
+    with pytest.raises(DownloadError, match="exceeds"):
+        net.fetch_release_text(SHA_URL, opener=opener_for(FakeResponse(body)))

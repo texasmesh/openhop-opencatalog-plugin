@@ -21,6 +21,15 @@ MIN_FORCED_REFRESH_S = 60.0
 REFRESH_HOURS_MIN, REFRESH_HOURS_MAX = 1, 168
 BACKOFF_START_S = 300.0
 
+# Self-update from openCatalog's own GitHub releases (S1-S6)
+GITHUB_API_ORIGIN = "https://api.github.com"
+SELF_RELEASES_URL = f"{GITHUB_API_ORIGIN}/repos/{SELF_REPOSITORY}/releases?per_page=30"
+SELF_WHEEL_PREFIX = "openhop_opencatalog_plugin-"  # the wheel name of our distribution
+MAX_RELEASES_JSON_BYTES = 2 * 1024 * 1024
+MAX_SHA_FILE_BYTES = 1024
+SELF_CHECK_INTERVAL_S = 6 * 3600.0
+AUTO_RETRY_S = 3600.0          # a failed automatic update of one version waits this long
+
 # Catalogue caps (C2)
 MAX_NAME = 64
 MAX_DESCRIPTION = 2000

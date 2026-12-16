@@ -79,6 +79,7 @@ browser ──POST settings {_cmd}──▶ config.json ──poll 2s──▶ s
 browser ◀──GET runtime────────── runtime.json ◀──write──── service
 service ──AF_UNIX JSON──▶ plugin-manager.sock ──▶ openHop installs/enables
 service ──HTTPS──▶ raw.githubusercontent.com (catalogue), github.com (wheels)
+service ──HTTPS──▶ api.github.com (openCatalog's own releases, rev 3)
 ```
 
 ### Install / update flow (service side)
@@ -97,8 +98,9 @@ service ──HTTPS──▶ raw.githubusercontent.com (catalogue), github.com (
    (For `update` of a running plugin: `install`, then `restart`.)
 6. It records provenance in `<data>/installed.json` and deletes the wheel.
 
-Updating openCatalog itself works the same way. The service writes the
-result to runtime.json **before** asking the manager to restart it.
+Updating openCatalog itself works the same way, except that since 1.2.0 the
+entry comes from openCatalog's own GitHub releases, not the catalogue (revision 3).
+The service writes the result to runtime.json **before** asking the manager to restart it.
 openCatalog refuses to disable or uninstall itself from its own page;
 openHop's Plugins page does that.
 
@@ -112,9 +114,14 @@ openHop's Plugins page does that.
   "catalogue_repo": "zfouts/opencatalog",
   "catalogue_ref": "main",
   "catalogue_url": "",
-  "refresh_hours": 6
+  "refresh_hours": 6,
+  "auto_update_self": false,
+  "auto_update_plugins": false
 }
 ```
+
+`auto_update_self` and `auto_update_plugins` (1.2.0, revision 3) must be real JSON bools;
+a missing key or any other value means off (logged once per value).
 
 Resolving the catalogue source (service, `resolve_catalogue_source` in
 `opencatalog/catalogue.py`):
@@ -137,8 +144,9 @@ appended to `runtime.mailbox.processed` (last 50 kept).
 | action | args | result |
 |---|---|---|
 | `refresh` | | `{"plugins": n}`: re-fetches the catalogue now (at most once per 60 s; sooner returns the cached count) |
+| `check_update` | | `{"version", "latest", "update_available"}`: checks openCatalog's GitHub releases now (at most once per 60 s; sooner returns the last answer). 1.2.0 |
 | `install` | `plugin_id`, `replace` (strict bool, default false) | `{"plugin_id", "version"}`. Refused when the id is already installed and not managed by openCatalog, unless `replace` is true (the UI asks for a typed confirmation) |
-| `update` | `plugin_id` | `{"plugin_id", "from", "to"}`. Requires a managed plugin, the same `repository` as recorded at install, and a strictly greater PEP 440 version (no downgrades, no rollback in v1) |
+| `update` | `plugin_id` | `{"plugin_id", "from", "to"}`. Requires a managed plugin, the same `repository` as recorded at install, and a strictly greater PEP 440 version (no downgrades, no rollback in v1). For openCatalog's own id the target is its newest GitHub release (revision 3) |
 | `enable` / `disable` | `plugin_id` | `{"plugin_id", "enabled"}` |
 | `uninstall` | `plugin_id`, `delete_data` (strict bool, default false) | `{"plugin_id"}` |
 
@@ -241,8 +249,10 @@ honor them.
 - M2: command ids must match `^c-(\d{13})-[a-z0-9]{1,16}$`; a command whose
   ms timestamp is > 10 min old (or > 2 min in the future) is recorded as
   `expired` and not run. Processed ids are durable (`mailbox.json`).
-- M3: `install`/`update` ids must be in the cached validated catalogue.
-  Nothing installs or updates without a command (no auto-update in v1).
+- M3: `install`/`update` ids must be in the cached validated catalogue (except
+  `update` of openCatalog itself, which uses its GitHub release: S1-S4).
+  Nothing installs or updates without a command, unless the operator turned on an
+  automatic update (S5).
 - M4: update: managed + same repository + strictly greater version (§ above).
 - M5: one job at a time; mailbox `results` keeps the last 50.
 
@@ -354,3 +364,94 @@ unprocessed `_cmd`. `sendCmd` doesn't overwrite a `_cmd` that isn't in
 `runtime.mailbox.processed` yet. It waits (polling) up to 15 s, then gives up with an error.
 "Update all" is page-side: one `update` command per plugin, sent after the previous job
 finishes.
+
+## Revision 3 (1.2.0): self-update from GitHub, automatic updates
+
+These contracts override the sections above where they differ.
+
+openCatalog no longer updates itself from the catalogue. The catalogue's `opencatalog`
+entry stays (and C3 still pins its repository) but is used only for fresh installs. A 1.1.x
+install reaches 1.2.0 through the catalogue once; from then on it updates from its own
+GitHub releases. Managed plugins keep updating from the version the catalogue pins.
+
+### Security requirements
+
+**Self-update** (`opencatalog/selfupdate.py`, `Service._cmd_update_self`)
+- S1: the source is the constant `SELF_REPOSITORY` (`zfouts/openhop-opencatalog-plugin`),
+  never configurable; no config key, catalogue or fork can change it. The release list is
+  `GET https://api.github.com/repos/<SELF_REPOSITORY>/releases?per_page=30`. A release is
+  usable only when `draft` and `prerelease` are both JSON `false`, its tag is not `edge`,
+  the tag (minus a leading `v`) is a PEP 440 version with no pre/dev/local part, it has
+  exactly one asset named `openhop_opencatalog_plugin-*.whl` and exactly one asset named
+  `<that wheel>.sha256`, the wheel URL passes `validate_wheel_url(SELF_REPOSITORY, version,
+  url)` with the release's own tag and asset name, and the `.sha256` URL is the wheel URL
+  plus `.sha256`. The newest usable release by PEP 440 order wins; others are skipped
+  silently. A body that isn't a JSON array is an error.
+- S2: network: the release list's origin must be exactly `https://api.github.com`
+  (no port, no userinfo); redirects only to the same origin; 2 MiB cap
+  (`MAX_RELEASES_JSON_BYTES`); 30 s deadline (N1's machinery). Checked every 6 h
+  (`SELF_CHECK_INTERVAL_S`), failures backing off from 5 min, doubling, capped at 6 h.
+  Forced checks (`check_update`) at most once per 60 s. The page asks for one when it opens
+  and the last good check is over 10 min old by the service's clock (as the 1.1.0 catalogue
+  re-read does). An update re-checks first when the last check is over 10 min old
+  (`CACHE_TTL_S`), falling back to the last good answer if that fails.
+- S3: the sha256 comes only from the release's `.sha256` asset, fetched from
+  `https://github.com` (redirects only to the same origin or the release-asset host, as N2),
+  ≤ 1 KiB (`MAX_SHA_FILE_BYTES`), 30 s. It must be ASCII: one line of exactly 64 lowercase
+  hex, optionally followed by one or two spaces, an optional `*`, and the wheel's own file
+  name; one trailing `\n` allowed. Anything else is an error, not a fallback to an older
+  release. It is fetched only when the newest release is newer than the running version.
+- S4: install only when the release is strictly newer (PEP 440) than both the running
+  `__version__` and the version openHop's manager reports for our id; uncomparable versions
+  are refused. The release becomes a `CatalogueEntry` (id `opencatalog`, name "openCatalog",
+  repository `SELF_REPOSITORY`) and goes through the unchanged pipeline: N2/W1 download and
+  sha256, W2 wheel checks (manifest `id`/`version` must equal the release's), W3 re-hash,
+  install, W4 status, provenance (installed.json `catalogue_url` is the release-list URL),
+  then the restart hand-off.
+- S6: a GitHub failure or junk answer is recorded as `self.error` in runtime.json (O1: a
+  short message, "internal error" for anything unexpected) and shown on the page; it never
+  raises out of the service loop. The last good answer is kept.
+
+**Automatic updates** (`Service._auto_update`)
+- S5: both toggles are off by default and must be JSON `true` to be on.
+  - A run is due after a successful catalogue fetch (scheduled, forced, or for a new
+    source), after a successful release check, or when a toggle is switched on; never on a
+    plain loop tick.
+  - Plugins first, sorted by id, then openCatalog last (its restart ends the run).
+  - Plugins: only ids in installed.json (managed), present in the manager's list, whose
+    catalogue entry has the recorded repository and a strictly newer PEP 440 version; never
+    an unmanaged plugin, never a take-over. Each runs through `_execute("update")`, so M4/M5
+    and the `_cmd_update` rules apply unchanged; a disabled plugin is updated and stays
+    disabled.
+  - Self: only when `auto_update_self` is on and S4 holds.
+  - One job at a time (M5 lock). If a job is running, the rest of the run waits for a later
+    poll. A failed (plugin id, version) is not retried for 1 h (`AUTO_RETRY_S`, in memory).
+  - Each automatic job is written to `runtime.job` like a manual one, with an id
+    `auto-<ms>-<n>` (never a valid `_cmd` id, so it can't be replayed through the mailbox)
+    and `auto: true`. Its result is logged; it is not written to the mailbox.
+
+### runtime.json
+
+`self` grows to:
+
+```json
+"self": {"id": "opencatalog", "version": "1.2.0",
+         "repository": "zfouts/openhop-opencatalog-plugin",
+         "latest": "1.2.1" | null, "update_available": false,
+         "checked_at": 1797030900.1 | null, "error": null | "…",
+         "auto_update_self": false, "auto_update_plugins": false}
+```
+
+`latest` is the newest usable release from the last good check (null when none);
+`update_available` is S4's condition; `checked_at` is the service's clock at the last good
+check. On openCatalog's own `installed[]` row, `update_available` now follows the GitHub
+release, and `catalogue_version` stays the catalogue's (informational). `job` gains
+`auto: bool`.
+
+### Network origins
+
+| Origin | Used for | Redirects |
+|---|---|---|
+| `https://raw.githubusercontent.com` (or the configured catalogue URL) | the catalogue (N1) | same origin |
+| `https://github.com` | wheels (N2) and openCatalog's `.sha256` assets (S3) | same origin or `release-assets.githubusercontent.com` |
+| `https://api.github.com` | openCatalog's release list only (S2) | same origin |

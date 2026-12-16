@@ -20,7 +20,12 @@ import pytest
 
 from opencatalog import net, service
 from opencatalog.catalogue import CatalogueClient
-from opencatalog.constants import DEFAULT_CATALOGUE_URL, PLUGIN_ID, SELF_REPOSITORY
+from opencatalog.constants import (
+    DEFAULT_CATALOGUE_URL,
+    PLUGIN_ID,
+    SELF_RELEASES_URL,
+    SELF_REPOSITORY,
+)
 from opencatalog.service import Service
 from tests.openhop_fake import DROP, FakeOpenHop, make_wheel
 
@@ -52,6 +57,7 @@ class World:
         self.wheels.mkdir()
         self.web: dict[str, bytes] = {}
         self.catalogue: list[dict] = []
+        self.releases: list[dict] = []
         self.data_dir = self.fake.data_dir(PLUGIN_ID)
         self.data_dir.mkdir(parents=True)
         self.n = 0
@@ -85,6 +91,28 @@ class World:
     def publish(self) -> None:
         self.web[DEFAULT_CATALOGUE_URL] = json.dumps(
             {"schema": 2, "plugins": self.catalogue}).encode()
+        self.web[SELF_RELEASES_URL] = json.dumps(self.releases).encode()
+
+    def release_self(self, wheel: Path, version, *, sha_line=None) -> str:
+        """Publish an openCatalog GitHub release (wheel + .sha256), plus the rolling edge
+        prerelease that must be ignored. Returns the wheel's sha256."""
+        data = wheel.read_bytes()
+        sha = hashlib.sha256(data).hexdigest()
+        base = f"https://github.com/{SELF_REPOSITORY}/releases/download/v{version}/"
+        self.web[base + wheel.name] = data
+        self.web[base + wheel.name + ".sha256"] = (
+            sha_line if sha_line is not None else f"{sha}  {wheel.name}\n").encode()
+        edge = f"https://github.com/{SELF_REPOSITORY}/releases/download/edge/"
+        self.releases = [
+            {"tag_name": "edge", "draft": False, "prerelease": True, "assets": [
+                {"name": "x.whl", "browser_download_url": edge + "x.whl"}]},
+            {"tag_name": f"v{version}", "draft": False, "prerelease": False, "assets": [
+                {"name": wheel.name, "browser_download_url": base + wheel.name},
+                {"name": wheel.name + ".sha256",
+                 "browser_download_url": base + wheel.name + ".sha256"}]},
+        ]
+        self.publish()
+        return sha
 
     def service(self) -> Service:
         # cache_ttl 0: every lookup re-reads the 'internet', so tests can change it.
@@ -263,12 +291,23 @@ async def test_replace_with_different_bytes_reinstalls_and_keeps_data_and_disabl
     assert (row["managed"], row["enabled"], row["state"]) == (True, False, "disabled")
 
 
-async def test_self_update_result_survives_the_restart_that_kills_the_service(world):
+def self_wheel(world, version, **kw):
+    directory = world.wheels / f"self-{version}"
+    directory.mkdir(exist_ok=True)
+    return make_wheel(directory, PLUGIN_ID, version, dist="openhop_opencatalog_plugin", **kw)
+
+
+async def test_self_update_result_survives_the_restart_that_kills_the_service(
+        world, monkeypatch):
+    monkeypatch.setattr(service, "__version__", "1.0.0")
     fake = world.fake
     fake.install(world.wheel(PLUGIN_ID, "1.0.0", sub="v1"))
     fake.enable(PLUGIN_ID)
-    v2 = world.wheel(PLUGIN_ID, "1.1.0", sub="v2")
-    world.sell(PLUGIN_ID, v2, "1.1.0", repository=SELF_REPOSITORY)
+    v2 = self_wheel(world, "1.1.0")
+    sha = world.release_self(v2, "1.1.0")
+    # The catalogue's entry for openCatalog is for fresh installs only: ignored here.
+    world.sell(PLUGIN_ID, world.wheel(PLUGIN_ID, "9.0.0", sub="v9"), "9.0.0",
+               repository=SELF_REPOSITORY)
     svc = world.service()
     loop = asyncio.get_running_loop()
 
@@ -293,7 +332,10 @@ async def test_self_update_result_survives_the_restart_that_kills_the_service(wo
     job = world.runtime()["job"]
     assert job["stage"] == "restarting" and job["failed_stage"] is None
     assert job["error"] is None
-    assert world.installed_json()[PLUGIN_ID]["version"] == "1.1.0"
+    record = world.installed_json()[PLUGIN_ID]
+    assert (record["version"], record["sha256"], record["repository"]) == \
+        ("1.1.0", sha, SELF_REPOSITORY)
+    assert fake.status(PLUGIN_ID)["version"] == "1.1.0"
     # ... and as the NEW process finds it
     svc2 = world.service()
     payload = svc2.runtime_payload()
@@ -374,3 +416,40 @@ async def test_heartbeat_keeps_beating_while_the_manager_is_slow(world, monkeypa
     finally:
         svc.stop()
         await asyncio.wait_for(task, 10)
+
+
+@pytest.mark.parametrize("sha_line", ["0" * 64 + "\n", "not a digest\n"])
+async def test_self_update_bad_checksum_installs_nothing(world, monkeypatch, sha_line):
+    monkeypatch.setattr(service, "__version__", "1.0.0")
+    fake = world.fake
+    fake.install(world.wheel(PLUGIN_ID, "1.0.0", sub="v1"))
+    fake.enable(PLUGIN_ID)
+    world.release_self(self_wheel(world, "1.1.0"), "1.1.0", sha_line=sha_line)
+    svc = world.service()
+    mark = len(fake.requests)
+
+    out = await world.run(svc, "update", plugin_id=PLUGIN_ID)
+
+    assert out["ok"] is False
+    assert ("sha256 mismatch" if sha_line.startswith("0") else ".sha256 file") in out["error"]
+    assert set(world.ops(since=mark)) <= {"list"}          # never installed or restarted
+    assert fake.status(PLUGIN_ID)["version"] == "1.0.0"
+    assert not list((world.data_dir / "downloads").glob("*/*"))
+
+
+async def test_self_check_reports_github_junk_and_recovers(world, monkeypatch):
+    monkeypatch.setattr(service, "__version__", "1.0.0")
+    world.fake.install(world.wheel(PLUGIN_ID, "1.0.0", sub="v1"))
+    world.web[SELF_RELEASES_URL] = b'{"message": "API rate limit exceeded"}'
+    svc = world.service()
+    assert (await world.run(svc, "check_update"))["ok"] is False
+    me = world.runtime()["self"]
+    assert me["error"] == "GitHub's release list is not a list" and me["latest"] is None
+    world.release_self(self_wheel(world, "1.1.0"), "1.1.0")
+    svc._self_last_forced = None
+    out = await world.run(svc, "check_update")
+    assert out == {"ok": True, "result": {"version": "1.0.0", "latest": "1.1.0",
+                                          "update_available": True}}
+    await svc._refresh_list()
+    assert world.row(PLUGIN_ID)["update_available"] is True
+    assert world.runtime()["self"]["error"] is None

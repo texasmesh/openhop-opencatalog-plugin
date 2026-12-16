@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.0
+
+### Added
+
+- **openCatalog updates itself from its own GitHub releases.** It checks [zfouts/openhop-opencatalog-plugin](https://github.com/zfouts/openhop-opencatalog-plugin/releases) every 6 hours and when you open the page, picks the newest stable release (never the rolling `edge` build), and installs it only after checking the wheel against the SHA-256 the release publishes. The repository is built in: no setting or catalogue can change it. The catalogue's openCatalog entry is now only for fresh installs. **1.1.x installs reach 1.2.0 through the catalogue once, as before; from 1.2.0 on, openCatalog updates from GitHub.**
+- **Settings → Updates:** the version running, the newest release found and when openCatalog last checked, with **Update now** and **Check now** (at most once a minute). openCatalog's row on **Installed** shows **Update** when GitHub has a newer release.
+- **Automatic updates, off by default.** **Update openCatalog automatically** installs a newer openCatalog release as soon as it is found. **Update managed plugins automatically** installs a newer catalogue version of each plugin openCatalog manages; plugins installed some other way are never touched, and a disabled plugin stays disabled. They run after a catalogue refresh or release check, plugins first and openCatalog last, one at a time, with the same progress meter as a manual update. They follow the same rules as **Update**: never a downgrade, never a different repository. A version that fails is not tried again for an hour.
+
+### Changed
+
+- openCatalog never downgrades itself: it installs a release only when it is newer than the version running.
+
 ## 1.1.1
 
 ### Fixed
