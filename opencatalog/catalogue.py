@@ -18,9 +18,12 @@ from .constants import (
     COMMIT_LIKE_REF_RE,
     DEFAULT_CATALOGUE_REF,
     DEFAULT_CATALOGUE_REPO,
+    DEFAULT_CATALOGUE_URL,
     DISTRIBUTION_RE,
     GITHUB_ORIGIN,
     ID_RE,
+    LEGACY_DEFAULT_CATALOGUE_REPO,
+    LEGACY_DEFAULT_CATALOGUE_URL,
     MAX_CATALOGUE_WARNINGS,
     MAX_CATEGORY,
     MAX_DESCRIPTION,
@@ -394,6 +397,8 @@ def resolve_catalogue_source(config: Mapping[str, Any]) -> CatalogueSource:
       leading/trailing '/', no '//'; not a refs/ or pull/ path and not 7-40 hex chars,
       which GitHub also resolves to fork content); invalid → CatalogueError with a short
       operator-facing message naming the field.
+      The old default (LEGACY_DEFAULT_CATALOGUE_REPO, DEFAULT_CATALOGUE_REF), exactly, is
+      the default: repo becomes DEFAULT_CATALOGUE_REPO (the same repo, moved).
       url = CATALOGUE_RAW_TEMPLATE.format(repo=repo, ref=ref); source = f"{repo}@{ref}";
       kind = "default" if (repo, ref) == (DEFAULT_CATALOGUE_REPO, DEFAULT_CATALOGUE_REF)
       else "repo"."""
@@ -426,6 +431,8 @@ def resolve_catalogue_source(config: Mapping[str, Any]) -> CatalogueSource:
             "refs/ path (GitHub serves those from forks too); for anything else use the "
             "catalogue URL override in Advanced"
         )
+    if (repo, ref) == (LEGACY_DEFAULT_CATALOGUE_REPO, DEFAULT_CATALOGUE_REF):
+        repo = DEFAULT_CATALOGUE_REPO   # saved by 1.2.2 and older: the default, moved
     kind = "default" if (repo, ref) == (DEFAULT_CATALOGUE_REPO, DEFAULT_CATALOGUE_REF) \
         else "repo"
     return CatalogueSource(
@@ -434,6 +441,15 @@ def resolve_catalogue_source(config: Mapping[str, Any]) -> CatalogueSource:
         kind=kind,
     )
 
+
+def same_catalogue_url(bound: object, url: Optional[str]) -> bool:
+    """Whether automatic plugin updates allowed for catalogue URL ``bound`` (S5) still
+    apply to the resolved ``url``: equal, or ``bound`` is exactly the old default URL and
+    ``url`` the default (the same catalogue, moved). Never the reverse, never another URL."""
+    if not isinstance(bound, str) or not bound or url is None:
+        return False
+    return bound == url or (bound == LEGACY_DEFAULT_CATALOGUE_URL
+                            and url == DEFAULT_CATALOGUE_URL)
 
 
 class CatalogueClient:

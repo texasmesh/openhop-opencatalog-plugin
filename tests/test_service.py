@@ -21,6 +21,7 @@ from opencatalog import net, selfupdate, service as service_mod, wheel
 from opencatalog.constants import (
     BACKOFF_START_S,
     DEFAULT_CATALOGUE_URL,
+    LEGACY_DEFAULT_CATALOGUE_URL,
     MIN_FORCED_REFRESH_S,
     PLUGIN_ID,
     SELF_REPOSITORY,
@@ -627,7 +628,7 @@ async def test_default_source(env):
     env.write_config(catalogue_repo="", catalogue_ref="", catalogue_url="  ")
     cat = env.service().runtime_payload()["catalogue"]
     assert (cat["url"], cat["source"], cat["kind"], cat["default_url"]) == \
-        (DEFAULT_CATALOGUE_URL, "zfouts/opencatalog@main", "default", True)
+        (DEFAULT_CATALOGUE_URL, "texasmesh/opencatalog@main", "default", True)
 
 
 async def test_same_url_new_kind_keeps_client(env):
@@ -2379,6 +2380,48 @@ async def test_due_retry_dropped_when_the_plugin_leaves_the_catalogue(env):
     await svc._cmd_refresh()
     await svc._auto_update()
     assert svc._auto_failed == {} and svc._auto_retry_at is None
+
+
+# A repeater upgraded from 1.2.2: the page saved the old default repo and bound plugin updates
+# to the old default URL. Both still mean the default catalogue (same repo, moved).
+LEGACY_SAVED = {"catalogue_repo": "zfouts/opencatalog", "catalogue_ref": "main",
+                "catalogue_url": "", "auto_update_plugins_source": LEGACY_DEFAULT_CATALOGUE_URL}
+
+
+@pytest.mark.parametrize("cfg", [
+    LEGACY_SAVED,
+    {**LEGACY_SAVED, "catalogue_repo": "", "catalogue_ref": ""},
+    {**LEGACY_SAVED, "catalogue_repo": "texasmesh/opencatalog"},
+])
+async def test_legacy_default_stays_default_and_keeps_plugin_updates(env, cfg):
+    auto_env(env, self_auto=False)
+    env.write_config(auto_update_self=False, auto_update_plugins=True, **cfg)
+    svc = env.service()
+    payload = svc.runtime_payload()
+    cat, me = payload["catalogue"], payload["self"]
+    assert (cat["url"], cat["source"], cat["kind"], cat["default_url"]) == \
+        (DEFAULT_CATALOGUE_URL, "texasmesh/opencatalog@main", "default", True)
+    assert env.client.url == DEFAULT_CATALOGUE_URL
+    assert (me["auto_update_plugins"], me["auto_update_plugins_paused"],
+            me["auto_update_plugins_paused_why"]) == (True, False, None)
+    await svc._refresh_if_due()
+    await svc._self_check_if_due()
+    await via_poll(svc)
+    assert installs(env) == ["acme.off__2.0.0.whl", "acme.thing__1.2.0.whl"]
+
+
+@pytest.mark.parametrize("cfg", [
+    {**LEGACY_SAVED, "catalogue_ref": "dev"},
+    {**LEGACY_SAVED, "catalogue_repo": "acme/catalogue"},
+    {**LEGACY_SAVED, "catalogue_url": OTHER_URL},
+    {**LEGACY_SAVED, "catalogue_repo": "zfouts/opencatalog-fork"},
+])
+def test_legacy_binding_is_the_default_only(env, cfg):
+    """The old default URL binding stands for the default catalogue, nothing else."""
+    env.write_config(auto_update_plugins=True, **cfg)
+    me = env.service().runtime_payload()["self"]
+    assert (me["auto_update_plugins"], me["auto_update_plugins_paused"],
+            me["auto_update_plugins_paused_why"]) == (False, True, "source_changed")
 
 
 async def test_unbound_plugin_toggle_says_so(env, caplog):

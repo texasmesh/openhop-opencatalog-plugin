@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.3
+
+### Changed
+
+- The default catalogue is now [texasmesh/opencatalog](https://github.com/texasmesh/opencatalog), and openCatalog checks its own releases at [texasmesh/openhop-opencatalog-plugin](https://github.com/texasmesh/openhop-opencatalog-plugin/releases): the repos moved from github.com/zfouts. Links on the page and in the docs point there too.
+- A repeater set to the old default (`zfouts/opencatalog` on `main`) uses the new default with no change on your part: it isn't shown as a custom catalogue, and automatic plugin updates you turned on for it keep running. Any other `zfouts/…` catalogue setting keeps working through GitHub's redirect.
+- openCatalog still accepts its own updates, and its catalogue entry, from `zfouts/openhop-opencatalog-plugin`; that name will be retired in a later release.
+
 ## 1.2.2
 
 ### Changed

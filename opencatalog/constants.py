@@ -3,24 +3,31 @@
 import re
 
 PLUGIN_ID = "opencatalog"  # must equal openhop-plugin.json "id"
-# openCatalog's own repository (security reqs C3, S1). The repos are moving from
-# github.com/zfouts to github.com/texasmesh, so both names are accepted for the catalogue's
-# opencatalog entry and for self-update wheels; zfouts/ will be retired in a later release.
+# openCatalog's own repository (security reqs C3, S1). The repos moved from github.com/zfouts
+# to github.com/texasmesh (2026-12; GitHub redirects the old names), so both names are
+# accepted for the catalogue's opencatalog entry and for self-update wheels.
 # Compared exactly, as before: GitHub names are case-insensitive, but the catalogue and
 # GitHub's asset URLs spell these in lowercase.
 SELF_REPOSITORIES: tuple[str, ...] = (
-    "zfouts/openhop-opencatalog-plugin",
     "texasmesh/openhop-opencatalog-plugin",
+    # Still accepted: older catalogue entries and wheel URLs name it. Retire after the
+    # field has updated.
+    "zfouts/openhop-opencatalog-plugin",
 )
-# The canonical name: the release-list URL and the page. The texasmesh repo does not exist
-# until the transfer; after it GitHub redirects this name's API URL (same origin, S2).
+# The canonical name: the release-list URL and the page.
 SELF_REPOSITORY = SELF_REPOSITORIES[0]
 # A managed plugin's repository moved by a GitHub transfer (2026-12; names unchanged, and
 # GitHub redirects the old names): old owner -> new owner. A plugin installed from
 # zfouts/<repo> keeps updating when its catalogue entry moves to texasmesh/<repo>; never
 # the reverse, never another repo name or owner pair (catalogue.same_source).
 MOVED_OWNERS: dict[str, str] = {"zfouts": "texasmesh"}
-DEFAULT_CATALOGUE_URL = "https://raw.githubusercontent.com/zfouts/opencatalog/main/catalogue.json"
+DEFAULT_CATALOGUE_URL = (
+    "https://raw.githubusercontent.com/texasmesh/opencatalog/main/catalogue.json")
+# The default before the move (1.2.2 and older). Repeaters saved it as catalogue_repo, and as
+# auto_update_plugins_source; exactly these still count as the default (DESIGN.md
+# § Resolving the catalogue source; S5). Any other zfouts/ value is a custom source.
+LEGACY_DEFAULT_CATALOGUE_URL = (
+    "https://raw.githubusercontent.com/zfouts/opencatalog/main/catalogue.json")
 USER_AGENT = "openhop-opencatalog"
 
 SUPPORTED_SCHEMA = 2
@@ -87,7 +94,8 @@ SOURCE_REVISION_RE = re.compile(r"^[a-f0-9]{40}$")
 DISTRIBUTION_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$")  # PEP 508 name
 
 # Catalogue source (DESIGN.md § Resolving the catalogue source)
-DEFAULT_CATALOGUE_REPO = "zfouts/opencatalog"
+DEFAULT_CATALOGUE_REPO = "texasmesh/opencatalog"
+LEGACY_DEFAULT_CATALOGUE_REPO = "zfouts/opencatalog"  # see LEGACY_DEFAULT_CATALOGUE_URL
 DEFAULT_CATALOGUE_REF = "main"
 CATALOGUE_RAW_TEMPLATE = "https://raw.githubusercontent.com/{repo}/{ref}/catalogue.json"
 REF_RE = re.compile(r"^[A-Za-z0-9._/-]{1,100}$")

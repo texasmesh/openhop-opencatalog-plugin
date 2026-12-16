@@ -19,7 +19,7 @@ from typing import Any, Callable, Optional
 from packaging.version import InvalidVersion, Version
 
 from . import __version__, catalogue, net, selfupdate, wheel
-from .catalogue import CatalogueClient, same_source
+from .catalogue import CatalogueClient, same_catalogue_url, same_source
 from .constants import (
     AUTO_LIST_RETRY_S,
     AUTO_RETRY_STEPS_S,
@@ -420,8 +420,7 @@ class Service:
         auto_self, want_plugins = (self._toggle(cfg, key) for key in TOGGLES)
         # S5: plugin updates were allowed for one catalogue source; another one pauses them.
         bound = cfg.get(PLUGINS_SOURCE_KEY)
-        auto_plugins = (want_plugins and self._url is not None and isinstance(bound, str)
-                        and bound == self._url)
+        auto_plugins = want_plugins and same_catalogue_url(bound, self._url)
         paused = want_plugins and not auto_plugins
         # "unbound": on in config.json with no source (saved before 1.2.0's binding, or
         # edited by hand); "source_changed": bound to another catalogue than today's.

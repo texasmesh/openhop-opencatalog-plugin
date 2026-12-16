@@ -23,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-REPOSITORY = "zfouts/openhop-opencatalog-plugin"
+REPOSITORY = "texasmesh/openhop-opencatalog-plugin"
 CATEGORY = "management"
 LOGO = f"https://raw.githubusercontent.com/{REPOSITORY}/main/ui/icon.png"
 TAGS = ["plugins", "catalogue", "installer"]
