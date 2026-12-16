@@ -205,6 +205,33 @@ def test_check_newer_builds_a_pinned_entry():
     assert seen == [SELF_RELEASES_URL, f"{GH}/v1.2.0/{name}.sha256"]
 
 
+TM = "https://github.com/texasmesh/openhop-opencatalog-plugin/releases/download"
+
+
+def test_check_after_move_to_texasmesh_builds_its_entry():
+    # Once the repo is transferred, GitHub lists its assets under texasmesh/.
+    name = wheel_name("1.3.0")
+    rel = release("1.3.0", assets=[asset(name, f"{TM}/v1.3.0/{name}"),
+                                   asset(name + ".sha256", f"{TM}/v1.3.0/{name}.sha256")])
+    seen = []
+    out = selfupdate.check("1.2.0", opener=web({
+        SELF_RELEASES_URL: [rel, release("1.2.0")],
+        f"{TM}/v1.3.0/{name}.sha256": f"{SHA}  {name}\n".encode()}, seen))
+    e = out.entry
+    assert (e.repository, e.version, e.sha256) == \
+        ("texasmesh/openhop-opencatalog-plugin", "1.3.0", SHA)
+    assert e.wheel_url == f"{TM}/v1.3.0/{name}"
+    assert seen == [SELF_RELEASES_URL, f"{TM}/v1.3.0/{name}.sha256"]
+
+
+@pytest.mark.parametrize("owner_repo", ["texasmesh/other", "evil/openhop-opencatalog-plugin"])
+def test_release_in_lookalike_repository_skipped(owner_repo):
+    base = f"https://github.com/{owner_repo}/releases/download/v2.0.0"
+    rel = release("2.0.0", assets=[asset(W, f"{base}/{W}"),
+                                   asset(W + ".sha256", f"{base}/{W}.sha256")])
+    assert versions([release("1.2.0"), rel]) == "1.2.0"
+
+
 @pytest.mark.parametrize("current", ["1.2.0", "1.3.0", "not a version"])
 def test_check_not_newer_reads_no_sha_and_offers_nothing(current):
     seen = []

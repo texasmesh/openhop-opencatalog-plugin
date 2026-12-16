@@ -1085,9 +1085,27 @@ async def test_self_update_without_catalogue_entry(env):
     assert rec["repository"] == SELF_REPOSITORY and rec["version"] == "1.1.0"
 
 
-async def test_self_update_requires_self_repository(env):
+async def test_self_update_from_texasmesh(env):
+    """After the repo moves, GitHub's release is under texasmesh/; an install recorded
+    from zfouts/ still updates, and the new record names texasmesh/."""
+    moved = "texasmesh/openhop-opencatalog-plugin"
     self_update_env(env)
-    env.github.release = Entry(PLUGIN_ID, "1.1.0", "evil/fork", "b" * 64)
+    env.github.release = Entry(PLUGIN_ID, "1.1.0", moved, "b" * 64, "openCatalog")
+    svc = env.service()
+    await svc._self_check_if_due()
+    assert svc.runtime_payload()["self"]["update_available"] is True
+    res = await run(svc, env, "update", plugin_id=PLUGIN_ID)
+    assert ok(res) == {"plugin_id": PLUGIN_ID, "from": "1.0.0", "to": "1.1.0"}
+    assert env.manager.ops() == ["install", "status", "restart"]
+    rec = env.read("installed.json")["plugins"][PLUGIN_ID]
+    assert (rec["repository"], rec["version"]) == (moved, "1.1.0")
+
+
+@pytest.mark.parametrize("repo", ["evil/fork", "texasmesh/other",
+                                  "evil/openhop-opencatalog-plugin"])
+async def test_self_update_requires_self_repository(env, repo):
+    self_update_env(env)
+    env.github.release = Entry(PLUGIN_ID, "1.1.0", repo, "b" * 64)
     svc = env.service()
     assert "wrong repository" in err(await run(svc, env, "update", plugin_id=PLUGIN_ID))
     assert env.manager.ops() == []

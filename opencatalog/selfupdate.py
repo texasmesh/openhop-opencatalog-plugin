@@ -2,7 +2,8 @@
 
 The catalogue's ``opencatalog`` entry is for fresh installs only. A running openCatalog
 asks GitHub for SELF_REPOSITORY's releases (a constant: no setting or catalogue can
-change it), picks the newest stable one that carries exactly one openCatalog wheel and
+change it; once the repo moves to texasmesh GitHub redirects it), picks the newest stable
+one that carries exactly one openCatalog wheel, under either of SELF_REPOSITORIES, and
 that wheel's ``.sha256`` file, and turns it into a CatalogueEntry so the service's
 normal pipeline (download, sha256, wheel checks, install, W4, hand-off) installs it.
 Blocking; the service calls it from a thread.
@@ -26,7 +27,7 @@ from .constants import (
     MAX_VERSION,
     PLUGIN_ID,
     SELF_RELEASES_URL,
-    SELF_REPOSITORY,
+    SELF_REPOSITORIES,
     SELF_WHEEL_PREFIX,
 )
 from .errors import CatalogueError, DownloadError, ReleaseError
@@ -51,6 +52,9 @@ class Release:
     # lets the owner replace an asset after publishing), epoch seconds; None if any is
     # missing or unparsable.
     released_at: Optional[float] = None
+    # The one of SELF_REPOSITORIES the wheel URL is under (GitHub reports the repo's
+    # current name, so texasmesh/ once the repo has moved).
+    repository: str = SELF_REPOSITORIES[0]
 
     @property
     def wheel_filename(self) -> str:
@@ -93,6 +97,17 @@ def parse_github_time(value: Any) -> Optional[float]:
     return stamp.timestamp()
 
 
+def _self_repository(version: str, wheel_url: str) -> Optional[str]:
+    """The one of SELF_REPOSITORIES whose release the wheel URL is in, or None."""
+    for repository in SELF_REPOSITORIES:
+        try:
+            validate_wheel_url(repository, version, wheel_url)
+        except CatalogueError:
+            continue
+        return repository
+    return None
+
+
 def _candidate(item: Any) -> Optional[tuple[Version, Release]]:
     """The release as (version, Release), or None when it is not one to install (S1)."""
     if not isinstance(item, dict):
@@ -125,9 +140,8 @@ def _candidate(item: Any) -> Optional[tuple[Version, Release]]:
     wheel_url, sha_url = _asset_url(wheels[0]), _asset_url(sums[0])
     if len(wheel_url) > MAX_URL or len(sha_url) > MAX_URL:
         return None
-    try:
-        validate_wheel_url(SELF_REPOSITORY, version, wheel_url)
-    except CatalogueError:
+    repository = _self_repository(version, wheel_url)
+    if repository is None:
         return None
     path = urlsplit(wheel_url).path
     if path.rsplit("/", 1)[-1] != wheel_name or path.split("/")[-2] != tag:
@@ -139,7 +153,7 @@ def _candidate(item: Any) -> Optional[tuple[Version, Release]]:
              parse_github_time(sums[0].get("updated_at"))]
     released_at = None if any(t is None for t in times) else max(times)
     return parsed, Release(version=version, tag=tag, wheel_url=wheel_url, sha256_url=sha_url,
-                           released_at=released_at)
+                           released_at=released_at, repository=repository)
 
 
 def pick_release(data: Any) -> Optional[Release]:
@@ -201,6 +215,6 @@ def check(current: str, *, opener: Optional[Opener] = None) -> SelfCheck:
     except DownloadError as exc:
         raise ReleaseError(f"could not read the release's .sha256 file: {exc}") from None
     entry = CatalogueEntry(id=PLUGIN_ID, name=SELF_NAME, description="",
-                           repository=SELF_REPOSITORY, version=release.version,
+                           repository=release.repository, version=release.version,
                            wheel_url=release.wheel_url, sha256=sha)
     return SelfCheck(release.version, entry, release.released_at)

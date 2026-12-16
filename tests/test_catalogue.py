@@ -118,8 +118,9 @@ def test_strings_are_stripped():
     assert (e.id, e.name, e.version) == ("openhop.openbot", "OpenBot", "2.1.0")
 
 
-def test_self_entry_with_own_repository_kept():
-    repo = "zfouts/openhop-opencatalog-plugin"
+@pytest.mark.parametrize("repo", ["zfouts/openhop-opencatalog-plugin",
+                                  "texasmesh/openhop-opencatalog-plugin"])
+def test_self_entry_with_own_repository_kept(repo):
     c = parse(other(1, id="opencatalog", repository=repo,
                     wheel_url=f"https://github.com/{repo}/releases/download/v1.0.0/"
                               "openhop_opencatalog_plugin-1.0.0-py3-none-any.whl"))
@@ -295,6 +296,17 @@ def test_self_id_from_other_repository_dropped():
     c = parse(other(1, id="opencatalog"))
     assert c.plugins == ()
     assert "opencatalog must come from zfouts/openhop-opencatalog-plugin" in c.warnings[0]
+
+
+@pytest.mark.parametrize("repo", ["evil/openhop-opencatalog-plugin", "texasmesh/other",
+                                  "zfouts/other", "TexasMesh/openhop-opencatalog-plugin"])
+def test_self_id_from_lookalike_repository_dropped(repo):
+    c = parse(other(1, id="opencatalog", repository=repo,
+                    wheel_url=f"https://github.com/{repo}/releases/download/v1.0.0/"
+                              "openhop_opencatalog_plugin-1.0.0-py3-none-any.whl"))
+    assert c.plugins == ()
+    assert ("opencatalog must come from zfouts/openhop-opencatalog-plugin or "
+            "texasmesh/openhop-opencatalog-plugin") in c.warnings[0]
 
 
 # --- duplicates ---------------------------------------------------------------------
