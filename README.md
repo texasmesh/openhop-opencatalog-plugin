@@ -45,6 +45,10 @@ python -m venv .venv && .venv/bin/pip install -e '.[dev]'
 .venv/bin/ruff check .
 ```
 
+## Support
+
+If openCatalog is useful to you, you can [buy me a coffee](https://buymeacoffee.com/zfouts).
+
 ## License
 
 MIT, see `LICENSE`.
